@@ -459,8 +459,7 @@ def runScreenTest():
 	profile("wizards")
 	screensToRun += wizardManager.getWizards()
 
-	from Screens.MagicBoxHome import MagicBoxHome
-	screensToRun.append((100, MagicBoxHome))
+	screensToRun.append((100, InfoBar.InfoBar))
 
 	screensToRun.sort(key=lambda x: x[0])
 

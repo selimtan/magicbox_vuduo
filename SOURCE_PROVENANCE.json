@@ -1,13 +1,13 @@
 {
-  "release": "2.0.0 R9",
+  "release": "2.0.0 R10 source candidate",
   "machine": "vuduo",
   "source_trees": {
     "enigma2": {
       "upstream": "https://github.com/OpenPLi/enigma2.git",
       "upstream_revision": "65dc39356b2863915745176a16a562ec1aa366b4",
       "patch": "meta-magicbox/recipes-openpli/enigma2/files/magicbox-native.patch",
-      "patch_sha256": "8ed43a818a4858c0a3aa0c70c47833870e135b1de6dc8026454bf16144ad49b8",
-      "modified_files_verified": 48,
+      "patch_sha256": "44627ec99986c744c17272060814edb4e8c702ec0cd5cb1b30bc9d47e0d79411",
+      "modified_files_verified": 82,
       "upstream_files": 1593
     },
     "EnhancedMovieCenter": {
@@ -33,5 +33,56 @@
   },
   "canonical_build_inputs": "meta-magicbox/ and source-manifest.json",
   "readable_source_trees": "Pristine pinned upstream snapshots with the corresponding Magic Box patches applied.",
-  "private_device_data_included": false
+  "private_device_data_included": false,
+  "last_completed_image_release": "2.0.0 R9",
+  "runtime": "cpp",
+  "python_bridge": false,
+  "python_startup_enabled": false,
+  "swig_module_built": false,
+  "native_cpp_receiver_test_completed": false,
+  "native_cpp_gui_startup_verified": true,
+  "receiver_python_initialized": false,
+  "installed_candidate_core_sha256": "93ec78d3d626124fb9bf22c0d4b68257f91947b23d46792b5745f92e5499ddc0",
+  "native_cpp_independent_receiver_regressions_verified": true,
+  "native_settings_open_cancel_verified": true,
+  "nostalji_video_verified": false,
+  "r10_full_image_started": false,
+  "native_media_foreground_cancel_fix_receiver_verified": true,
+  "native_media_audio_dialog_receiver_verified": true,
+  "native_real_film_controls_receiver_verified": true,
+  "native_media_intermittent_opening_capture_resolved": false,
+  "native_games_receiver_verified": true,
+  "native_games_runtime_versions": {
+    "enigma2": "magicbox19",
+    "fba": "magicbox7",
+    "presenter": "magicbox2"
+  },
+  "native_games_acceptance_scope": "Normal native Games; active sound-enabled gameplay; hardware-selected surface acknowledgements; VSync on, no frame skipping or ready-frame overwrite; no video recording",
+  "native_games_reference_results": [
+    {
+      "core": "cps1",
+      "game": "SF2",
+      "seconds": 30,
+      "average_fps": 59.625704,
+      "minimum_1s_fps": 58.643724,
+      "gameplay_audio_underruns": 0
+    },
+    {
+      "core": "cps2",
+      "game": "Street Fighter Alpha",
+      "seconds": 45,
+      "average_fps": 59.621949,
+      "minimum_1s_fps": 57.823002,
+      "gameplay_audio_underruns": 0
+    },
+    {
+      "core": "neogeo",
+      "game": "Metal Slug",
+      "seconds": 30,
+      "average_fps": 59.496731,
+      "minimum_1s_fps": 51.999141,
+      "gameplay_audio_underruns": 0,
+      "startup_audio_underruns": 13
+    }
+  ]
 }

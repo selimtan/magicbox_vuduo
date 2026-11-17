@@ -5,7 +5,7 @@ DISTRO_NAME = "magicbox"
 DISTRO_VERSION = "2.0.0"
 IMAGE_BASENAME = "magicbox"
 IMAGE_INSTALL_remove = "distro-feed-configs 3rd-party-feed-configs openpli-bootlogo"
-IMAGE_INSTALL += "magicbox-config magicbox-bootlogo enigma2-plugin-extensions-enhancedmoviecenter"
+IMAGE_INSTALL += "magicbox-config magicbox-bootlogo"
 # The upstream package-index task depends on building a stock OpenPLi image.
 # Our feed is collected from this image's exact manifest after verification.
 DEPENDS_remove = "package-index"
@@ -65,6 +65,8 @@ magicbox_verify_rootfs() {
     test -e ${IMAGE_ROOTFS}${datadir}/enigma2/magicbox/channels.json || bbfatal "TV catalog is absent"
     test ! -d ${IMAGE_ROOTFS}${libdir}/enigma2/python/Plugins/Extensions/MagicBox || bbfatal "Legacy MagicBox plugin must not be in this image"
     test ! -e ${IMAGE_ROOTFS}${sysconfdir}/enigma2/magicbox-iptv/account.json || bbfatal "A private IPTV account entered the generic image"
+    test ! -e ${IMAGE_ROOTFS}${sysconfdir}/enigma2/magicbox-nostalji/account.json || bbfatal "A private Nostalji TV account entered the generic image"
+    test ! -e ${IMAGE_ROOTFS}${sysconfdir}/enigma2/magicbox-media/resume.json || bbfatal "Private media positions entered the generic image"
     test ! -e ${IMAGE_ROOTFS}${sysconfdir}/enigma2/magicbox-favorites/favorites.json || bbfatal "Private favorites entered the generic image"
     grep -qx 'config.misc.initialchannelselection=False' ${IMAGE_ROOTFS}${sysconfdir}/enigma2/settings || bbfatal "The native home must not launch the legacy first-channel selector"
     grep -aq 'MagicBoxHomeActions' ${IMAGE_ROOTFS}${bindir}/enigma2 || bbfatal "Native home widget is absent from the Enigma2 binary"
@@ -77,3 +79,6 @@ magicbox_verify_rootfs() {
     cat ${IMAGE_ROOTFS}${datadir}/ca-certificates/magicbox/updates.crt >> ${IMAGE_ROOTFS}${sysconfdir}/ssl/certs/ca-certificates.crt
 }
 ROOTFS_POSTPROCESS_COMMAND += "magicbox_limit_languages; magicbox_verify_rootfs; "
+
+# Native C++ Games frontend and pinned arcade cores; ROMs remain on user storage.
+IMAGE_INSTALL_append = " magicbox-games"

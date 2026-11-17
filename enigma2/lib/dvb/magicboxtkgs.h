@@ -1,6 +1,6 @@
 #ifndef ENIGMA_DVB_MAGICBOXTKGS_H
 #define ENIGMA_DVB_MAGICBOXTKGS_H
-#include <lib/python/connections.h>
+#include <libsig_comp.h>
 #include <string>
 
 class eMagicBoxTKGS: public sigc::trackable
@@ -22,7 +22,7 @@ public:
 	void install();
 	void restore();
 	void checkAutomatic(bool standby, bool recording, int frontendSlot);
-	PSignal1<void,int> changed;
+	sigc::signal<void(int)> changed;
 private:
 	struct State;
 	State *m;

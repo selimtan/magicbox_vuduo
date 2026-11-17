@@ -402,9 +402,18 @@ int eApplication::_poll(struct pollfd *fds, nfds_t nfds, int timeout)
 	++m_idle_count;
 	/* Py_BEGIN_ALLOW_THREADS contains a memory barrier, and that will
 	 * make the idleCount() and isIdle() interfaces work properly */
-	Py_BEGIN_ALLOW_THREADS
-	result = ::poll(fds, nfds, timeout);
-	Py_END_ALLOW_THREADS
+	if (Py_IsInitialized())
+	{
+		Py_BEGIN_ALLOW_THREADS
+		result = ::poll(fds, nfds, timeout);
+		Py_END_ALLOW_THREADS
+	}
+	else
+	{
+		__sync_synchronize();
+		result = ::poll(fds, nfds, timeout);
+		__sync_synchronize();
+	}
 	m_is_idle = 0;
 
 	return result;

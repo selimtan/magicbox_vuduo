@@ -1,11 +1,20 @@
 #!/bin/bash
 set -euo pipefail
+if test "$(uname -s)" != Linux || test "$(uname -m)" != x86_64 || \
+    ! grep -Fxq 'ID=ubuntu' /etc/os-release || \
+    ! grep -Fxq 'VERSION_ID="20.04"' /etc/os-release; then
+    echo 'This build requires the local Ubuntu 20.04 x86_64 Linux VM.'
+    exit 2
+fi
 export DEBIAN_FRONTEND=noninteractive GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=/bin/false
 build_target=${MAGICBOX_BUILD_TARGET:-enigma2}
 case "$build_target" in enigma2|magicbox-image) ;; *) echo 'Unsupported Magic Box build target'; exit 2 ;; esac
 build_jobs=${MAGICBOX_BUILD_JOBS:-2}
 case "$build_jobs" in 1|2|3|4) ;; *) echo 'Build jobs must be between 1 and 4'; exit 2 ;; esac
 if test "${MAGICBOX_DEPS_READY:-0}" != 1; then
+if command -v cloud-init >/dev/null 2>&1; then
+    sudo cloud-init status --wait
+fi
 sudo apt-get update
 sudo apt-get install -y --no-install-recommends build-essential gawk wget git diffstat unzip texinfo chrpath cpio python3 python3-distutils python3-setuptools python3-pexpect python3-git python3-jinja2 xz-utils debianutils iputils-ping file locales gettext rsync bison flex swig subversion openjdk-11-jre-headless socat libproc-processtable-perl
 sudo locale-gen en_US.UTF-8
@@ -35,6 +44,16 @@ fi
 # set so those append/recipe pairs stay intact, while MACHINE remains vuduo.
 mapfile -t submodules < <(git config -f .gitmodules --get-regexp '^submodule\..*\.path$' | awk '$2 != "meta-python2" {print $2}')
 git submodule update --init --depth 1 --jobs 4 "${submodules[@]}"
+python3 - "$source_dir/source-manifest.json" <<'PY'
+import json, subprocess, sys
+from pathlib import Path
+manifest = json.loads(Path(sys.argv[1]).read_text())
+for directory, revision in {'.': manifest['oe_core'], **manifest['layers']}.items():
+    actual = subprocess.check_output(['git', '-C', directory, 'rev-parse', 'HEAD'], text=True).strip()
+    if actual != revision:
+        raise SystemExit('Pinned layer revision differs: '+directory)
+print('Pinned OE and layer revisions verified')
+PY
 # enigma-info reads these revisions from a fakeroot install task. Pseudo's
 # effective UID differs from the real builder ownership seen by newer Git.
 # Trust only the two pinned metadata checkouts used by that task.

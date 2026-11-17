@@ -3,12 +3,26 @@
 #define ENIGMA_GUI_EMAGICBOXDRAWING_H
 #include <algorithm>
 #include <cstdint>
+#include <array>
 
 class gPixmap;
 class gPainter;
 class eSize;
 
 namespace MagicBoxDrawing {
+// Public IDs stay stable; visual order is independent of their numbers.
+struct Tab { int id; const char *label; int x, width; };
+inline constexpr std::array<Tab, 7> tabs{{
+	{0, "TV", 30, 150}, {1, "IPTV", 180, 150},
+	{5, "NOSTALJİ TV", 330, 210}, {2, "MEDYA", 540, 170},
+	{6, "GAMES", 710, 170}, {3, "FAVORITES", 880, 190},
+	{4, "SETTINGS", 1070, 180}
+}};
+inline int adjacentTab(int current, int direction) {
+	for (size_t i = 0; i < tabs.size(); ++i) if (tabs[i].id == current)
+		return tabs[(i + tabs.size() + direction) % tabs.size()].id;
+	return 0;
+}
 // Integrate the source pixel footprint, weighting RGB by alpha to avoid halos.
 // Input/output use the native BGRA surface layout with ordinary opacity alpha.
 inline void resizeArea(const uint8_t *src, int iw, int ih, int istride,

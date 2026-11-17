@@ -2,7 +2,7 @@
 #ifndef ENIGMA_GUI_EMAGICBOX_H
 #define ENIGMA_GUI_EMAGICBOX_H
 #include <lib/gui/ewidget.h>
-#include <lib/python/connections.h>
+#include <libsig_comp.h>
 
 class eMagicBoxHome: public eWidget, public sigc::trackable
 {
@@ -14,20 +14,28 @@ public:
 	int getTab() const;
 	void setFullscreen(bool fullscreen);
 	void setPlaybackState(bool available, const std::string &message);
+	void restoreServiceSelection(const std::string& reference);
 	void reloadAccount();
 	void cancelAccount();
 	void reloadTV();
 	void setSettings(const std::string &rows);
+	void showMessage(const std::string &message);
 	std::string getService() const;
 	std::string getName() const;
+	std::string getGroup() const;
 	int getSelection() const;
 	std::string getMetrics() const;
 	void saveAccount(const std::string &url, const std::string &username, const std::string &password);
+	void saveNostaljiAccount(const std::string &url, const std::string &username, const std::string &password);
+	int handleAction(int action);
 	// 0 preview, 1 full screen, 2 Settings root, 3 account form, 4 Settings item,
 	// 5 full screen -> home, 6 account saved, 7 sanitized account error,
-	// 8 page changed (update native video window visibility), 9 EMC file playback,
+	// 8 page changed (update native video window visibility), 9 native file playback,
 	// 10 cancel automatic preview immediately after selection/navigation changes.
-	PSignal1<void, int> requested;
+	// 11 Nostalji account form, 12 Nostalji account saved, 13 account error.
+	// 14 tab changed (invalidate pending explicit playback approvals).
+	// 15 native arcade game launch.
+	sigc::signal<void(int)> requested;
 	std::string getMessage() const;
 	enum MagicBoxHomeActions {
 		moveUp, moveDown, pageUp, pageDown, previousTab, nextTab,

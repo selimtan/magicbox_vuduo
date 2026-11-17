@@ -13,7 +13,12 @@
 #include <lib/base/ebase.h>
 
 #include <lib/base/eerror.h>
-#include <lib/base/nconfig.h> // access to python config
+#include <lib/base/nconfig.h> // native configuration backend
+#include <lib/nav/core.h>
+#include <lib/base/eenv.h>
+#include <libxml/parser.h>
+#include <libxml/tree.h>
+#include <sys/stat.h>
 #include <lib/dvb/db.h>
 #include <lib/dvb/pmt.h>
 #include <lib/dvb_ci/dvbci.h>
@@ -1758,3 +1763,53 @@ int eDVBCISlot::setEnabled(bool enabled)
 }
 
 eAutoInitP0<eDVBCIInterfaces> init_eDVBCIInterfaces(eAutoInitNumbers::dvb, "CI Slots");
+
+// Read the existing CI XML assignments without importing Tools.CIHelper.
+bool eDVBCIInterfaces::loadNativeRules()
+{
+	bool okay=true;
+	{
+		singleLock lock(m_slot_lock);
+		for(auto slot=m_slots.begin();slot!=m_slots.end();++slot){
+			const auto path=eEnv::resolve("${sysconfdir}/enigma2/ci")+std::to_string(slot->getSlotID())+".xml";
+			struct stat status{};if(stat(path.c_str(),&status)<0)continue;
+			if(!S_ISREG(status.st_mode)||status.st_size>1024*1024){okay=false;continue;}
+			xmlDoc* document=xmlReadFile(path.c_str(),nullptr,XML_PARSE_NONET|XML_PARSE_NOBLANKS);
+			if(!document){okay=false;continue;}
+			auto root=xmlDocGetRootElement(document);serviceSet services;providerSet providers;caidSet caids;
+			auto attribute=[](xmlNode* node,const char* key){auto value=xmlGetProp(node,BAD_CAST key);std::string result=value?reinterpret_cast<const char*>(value):"";if(value)xmlFree(value);return result;};
+			for(auto node=root?root->children:nullptr;node;node=node->next){
+				if(node->type!=XML_ELEMENT_NODE||xmlStrcmp(node->name,BAD_CAST "slot"))continue;
+				for(auto entry=node->children;entry;entry=entry->next){
+					if(entry->type!=XML_ELEMENT_NODE)continue;
+					if(!xmlStrcmp(entry->name,BAD_CAST "service")){eServiceReference reference(attribute(entry,"ref"));if(reference)services.insert(reference);}
+					else if(!xmlStrcmp(entry->name,BAD_CAST "caid")){const auto text=attribute(entry,"id");char* end=nullptr;const auto id=strtoul(text.c_str(),&end,16);if(!text.empty()&&end&&!*end&&id>0&&id<=65535)caids.insert(id);}
+					else if(!xmlStrcmp(entry->name,BAD_CAST "provider")){const auto name=attribute(entry,"name"),text=attribute(entry,"dvbnamespace");char* end=nullptr;const auto id=strtoull(text.c_str(),&end,16);if(!name.empty()&&!text.empty()&&end&&!*end&&id<=UINT32_MAX)providers.insert({name,static_cast<uint32_t>(id)});}
+				}
+			}
+			xmlFreeDoc(document);slot->possible_services=std::move(services);slot->possible_providers=std::move(providers);slot->possible_caids=std::move(caids);
+		}
+	}
+	executeRecheckPMTHandlersInMainloop();return okay;
+}
+bool eDVBCIInterfaces::isNativeServicePlayable(const eServiceReference& input)
+{
+	const eServiceReferenceDVB reference(input.toString());
+	auto navigation=eNavigation::getInstance();if(!navigation)return true;
+	const auto recordings=navigation->getRecordingsServices();if(recordings.empty())return true;
+	singleLock lock(m_slot_lock);
+	auto assigned=[](eDVBCISlot* slot,const eServiceReferenceDVB& reference){
+		if(slot->possible_services.count(reference))return true;
+		ePtr<eDVBService> service;return !eDVBDB::getInstance()->getService(reference,service)&&service&&slot->possible_providers.count({service->m_provider_name,static_cast<uint32_t>(reference.getDVBNamespace().get())});
+	};
+	for(auto slot=m_slots.begin();slot!=m_slots.end();++slot){
+		if(!assigned(*slot,reference))continue;
+		for(const auto& recording:recordings){
+			if(recording.second.type!=eServiceReference::idDVB||!recording.second.path.empty())continue;
+			const eServiceReferenceDVB active(recording.second.toString());if(active==reference||!assigned(*slot,active))continue;
+			eDVBChannelID a,b;active.getChannelID(a);reference.getChannelID(b);
+			if(!canDescrambleMultipleServices(*slot)||a!=b)return false;
+		}
+	}
+	return true;
+}

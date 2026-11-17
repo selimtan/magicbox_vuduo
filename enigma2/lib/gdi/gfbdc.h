@@ -4,6 +4,7 @@
 #include "fb.h"
 #include "gpixmap.h"
 #include "gmaindc.h"
+#include <atomic>
 
 class gFBDC: public gMainDC
 {
@@ -12,6 +13,7 @@ class gFBDC: public gMainDC
 	gUnmanagedSurface surface;
 	gUnmanagedSurface surface_back;
 	unsigned char ramp[256], rampalpha[256]; // RGB ramp 0..255
+	std::atomic<bool> externalDisplay{false};
 	void exec(const gOpcode *opcode);
 	void calcRamp();
 	void setPalette();
@@ -32,7 +34,9 @@ public:
 
 	gFBDC();
 	virtual ~gFBDC();
-	int islocked() const { return fb->islocked(); }
+	int islocked() const { return externalDisplay.load() || fb->islocked(); }
+	int acquireExternalDisplay() override;
+	void releaseExternalDisplay() override;
 };
 
 #endif

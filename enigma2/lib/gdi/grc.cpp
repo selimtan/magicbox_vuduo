@@ -1,6 +1,7 @@
 #include <unistd.h>
 #include <fstream>
 #include <lib/gdi/grc.h>
+#include <lib/gdi/accel.h>
 #include <lib/gdi/font.h>
 #include <lib/base/init.h>
 #include <lib/base/init_num.h>
@@ -69,6 +70,7 @@ DEFINE_REF(gRC);
 
 gRC::~gRC()
 {
+	resumeAfterExternalDisplay();
 	instance = 0;
 	gOpcode o;
 	o.opcode = gOpcode::shutdown;
@@ -109,7 +111,7 @@ void gRC::submit(const gOpcode &o)
 		queue[wp++] = o;
 		if (wp == MAXSIZE)
 			wp = 0;
-		if (o.opcode == gOpcode::flush || o.opcode == gOpcode::shutdown || o.opcode == gOpcode::notify)
+		if (o.opcode == gOpcode::flush || o.opcode == gOpcode::shutdown || o.opcode == gOpcode::notify || o.opcode == gOpcode::externalDisplay)
 #ifndef SYNC_PAINT
 			pthread_cond_signal(&cond); // wakeup gdi thread
 		pthread_mutex_unlock(&mutex);
@@ -118,6 +120,37 @@ void gRC::submit(const gOpcode &o)
 #endif
 		break;
 	}
+}
+
+int gRC::suspendForExternalDisplay()
+{
+	std::promise<int> completion;
+	auto result = completion.get_future();
+	gOpcode opcode{};
+	opcode.opcode = gOpcode::externalDisplay;
+	opcode.parm.externalDisplay = &completion;
+	submit(opcode);
+	return result.get();
+}
+
+
+
+void gRC::resumeAfterExternalDisplay()
+{
+#ifndef SYNC_PAINT
+	pthread_mutex_lock(&mutex);
+#endif
+	if (m_externalDisplaySuspended)
+	{
+		m_externalDisplaySuspended = false;
+		m_spinneronoff = m_externalSpinnerOnOff;
+#ifndef SYNC_PAINT
+		pthread_cond_broadcast(&cond);
+#endif
+	}
+#ifndef SYNC_PAINT
+	pthread_mutex_unlock(&mutex);
+#endif
 }
 
 void *gRC::thread()
@@ -139,6 +172,8 @@ void *gRC::thread()
 #endif
 #ifndef SYNC_PAINT
 		pthread_mutex_lock(&mutex);
+		while (m_externalDisplaySuspended)
+			pthread_cond_wait(&cond, &mutex);
 #endif
 		if (rp != wp)
 		{
@@ -153,8 +188,26 @@ void *gRC::thread()
 #endif
 			if (o.opcode == gOpcode::shutdown)
 				break;
+
 			else if (o.opcode == gOpcode::notify)
 				need_notify = 1;
+			else if (o.opcode == gOpcode::externalDisplay)
+			{
+				const int result = gAccel::getInstance() ? gAccel::getInstance()->sync() : -1;
+#ifndef SYNC_PAINT
+				pthread_mutex_lock(&mutex);
+#endif
+				if (!result)
+				{
+					m_externalSpinnerOnOff = m_spinneronoff;
+					m_spinneronoff = 0;
+					m_externalDisplaySuspended = true;
+				}
+#ifndef SYNC_PAINT
+				pthread_mutex_unlock(&mutex);
+#endif
+				o.parm.externalDisplay->set_value(result);
+			}
 			else if (o.opcode == gOpcode::setCompositing)
 			{
 				m_compositing = o.parm.setCompositing;

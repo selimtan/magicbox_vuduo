@@ -72,9 +72,6 @@ is usually caused by not marking PSignals as immutable.
 #include <lib/gui/egauge.h>
 #include <lib/gui/evideo.h>
 #include <lib/gui/ecanvas.h>
-#include <lib/gui/emagicbox.h>
-#include <lib/gui/emagicboxframe.h>
-#include <lib/gui/emagicboximages.h>
 #include <lib/python/connections.h>
 #include <lib/python/pythonconfig.h>
 #include <lib/gui/elistbox.h>
@@ -97,7 +94,6 @@ is usually caused by not marking PSignals as immutable.
 #include <lib/dvb/pmt.h>
 #include <lib/dvb/cahandler.h>
 #include <lib/dvb/fastscan.h>
-#include <lib/dvb/magicboxtkgs.h>
 #include <lib/dvb/cablescan.h>
 #include <lib/dvb/encoder.h>
 #include <lib/dvb/streamserver.h>
@@ -183,9 +179,6 @@ typedef long time_t;
 %immutable pNavigation::m_event;
 %immutable pNavigation::m_record_event;
 %immutable eListbox::selectionChanged;
-%immutable eMagicBoxHome::requested;
-%immutable eMagicBoxTKGS::changed;
-%immutable eMagicBoxImages::completed;
 %immutable eDVBCI_UI::ciStateChanged;
 %immutable eSocket_UI::socketStateChanged;
 %immutable eDVBResourceManager::frontendUseMaskChanged;
@@ -221,10 +214,6 @@ typedef long time_t;
 %include <lib/gui/einputnumber.h>
 %include <lib/gui/epixmap.h>
 %include <lib/gui/ecanvas.h>
-%include <lib/gui/emagicbox.h>
-%include <lib/gui/emagicboxframe.h>
-%include <lib/gui/emagicboximages.h>
-%include <lib/dvb/magicboxtkgs.h>
 %include <lib/gui/ebutton.h>
 %include <lib/gui/ewindow.h>
 %include <lib/gui/eslider.h>

@@ -251,8 +251,9 @@ void Model::run() {
 void Model::enqueue(std::function<void()> task) { { std::lock_guard<std::mutex> guard(m_mutex); m_tasks.push_back(std::move(task)); } m_wake.notify_one(); }
 void Model::cancel() { ++m_generation; }
 void Model::loadPrivate() {
-	Account account; std::vector<Row> favorites; bool corrupt = false;
+	Account account, nostalji; std::vector<Row> favorites; bool corrupt = false;
 	try { auto root = json(read(m_paths.account)); account = normalize({str(root.get(), "url"), str(root.get(), "username"), str(root.get(), "password"), str(root.get(), "output", "ts")}); } catch (...) {}
+	try { auto root = json(read(m_paths.nostaljiAccount)); nostalji = normalize({str(root.get(), "url"), str(root.get(), "username"), str(root.get(), "password"), str(root.get(), "output", "ts")}); } catch (...) {}
 	try {
 		if (std::filesystem::exists(m_paths.favorites)) {
 			auto root = json(read(m_paths.favorites));
@@ -261,7 +262,7 @@ void Model::loadPrivate() {
 			}
 		}
 	} catch (...) { corrupt = true; }
-	std::lock_guard<std::mutex> guard(m_mutex); m_account = account; m_favorites = favorites; m_corruptFavorites = corrupt;
+	std::lock_guard<std::mutex> guard(m_mutex); m_account = account; m_nostaljiAccount = nostalji; m_favorites = favorites; m_corruptFavorites = corrupt;
 	for (const auto& row : favorites) m_favoriteKeys.insert(row.key);
 }
 bool Model::hasAccount() const { std::lock_guard<std::mutex> guard(m_mutex); return m_account.valid(); }
@@ -280,7 +281,7 @@ bool Model::favorite(const Row& r) const { std::lock_guard<std::mutex> guard(m_m
 std::shared_ptr<Page> Model::favoritesPage() const {
 	auto page = std::make_shared<Page>(); page->key = "favorites"; page->title = "Favorites";
 	std::lock_guard<std::mutex> guard(m_mutex);
-	for (const auto& row : m_favorites) if (row.group == "tv" || row.scope == m_account.scope()) page->rows.push_back(row);
+	for (const auto& row : m_favorites) if (row.group == "tv" || row.scope == m_account.scope() || row.scope == m_nostaljiAccount.scope()) page->rows.push_back(row);
 	if (m_corruptFavorites) page->error = "Favori dosyası okunamadı; mevcut dosya korundu.";
 	return page;
 }
@@ -300,11 +301,11 @@ void Model::toggle(const Row& row, const Callback& callback) {
 		callback(result);
 	});
 }
-void Model::saveAccount(const Account& candidate, const Callback& callback) {
+void Model::saveAccount(const Account& candidate, const Callback& callback, bool nostalji) {
 	unsigned generation=++m_generation;
-	enqueue([this, candidate, callback, generation] {
+	enqueue([this, candidate, callback, generation, nostalji] {
 		if(generation!=m_generation)return;
-		auto result = std::make_shared<Page>(); result->key = "account-change";
+		auto result = std::make_shared<Page>(); result->key = nostalji ? "nostalji-account-change" : "account-change";
 		try {
 			Account a = normalize(candidate); auto reply = json(fetch("", generation, a));
 			auto info = field(reply.get(), "user_info"); auto auth = str(info, "auth");
@@ -321,8 +322,8 @@ void Model::saveAccount(const Account& candidate, const Callback& callback) {
 			}
 			Json root(json_object_new_object(), json_object_put); put(root.get(), "url", a.url); put(root.get(), "username", a.username); put(root.get(), "password", a.password); put(root.get(), "output", a.output);
 			if(generation!=m_generation)return;
-			atomic(m_paths.account, json_object_to_json_string_ext(root.get(), JSON_C_TO_STRING_PLAIN));
-			{ std::lock_guard<std::mutex> guard(m_mutex); m_account = a; m_cache.clear(); m_lru.clear(); }
+			atomic(nostalji ? m_paths.nostaljiAccount : m_paths.account, json_object_to_json_string_ext(root.get(), JSON_C_TO_STRING_PLAIN));
+			{ std::lock_guard<std::mutex> guard(m_mutex); (nostalji ? m_nostaljiAccount : m_account) = a; m_cache.clear(); m_lru.clear(); }
 		} catch (const std::exception& e) { result->error = e.what(); }
 		if(generation==m_generation)callback(result);
 	});
@@ -333,7 +334,7 @@ void Model::request(const std::string& key, const Callback& callback, bool force
 		if (generation != m_generation) return;
 		std::shared_ptr<Page> page;
 		try { page = load(key, force, generation); }
-		catch (const std::exception& e) { auto old = cached(key); page = old ? std::make_shared<Page>(*old) : std::make_shared<Page>(); page->key = key; if (page->title.empty()) page->title = key == "tv" ? "TV" : "IPTV"; page->error = e.what(); page->stale = bool(old); }
+		catch (const std::exception& e) { auto old = cached(key); page = old ? std::make_shared<Page>(*old) : std::make_shared<Page>(); page->key = key; if (page->title.empty()) page->title = key == "tv" ? "TV" : key == "nostalji" ? "Nostalji TV" : "IPTV"; page->error = e.what(); page->stale = bool(old); }
 		if (generation == m_generation && !m_stop) callback(page);
 	});
 }
@@ -376,6 +377,52 @@ std::shared_ptr<Page> Model::load(const std::string& key, bool force, unsigned g
 		}
 		remember(key, page); return page;
 	}
+	if (key == "games" || key.rfind("games:", 0) == 0) {
+		page->title = "Games";
+		if (key == "games") {
+			for (const auto &core : {"cps1", "cps2", "neogeo"}) {
+				Row row; row.id=core; row.group=core; row.kind="game-core";
+				row.name=std::string(core)=="neogeo" ? "NeoGeo" : std::string(core)=="cps1" ? "CPS1" : "CPS2";
+				row.detail="Final Burn Alpha · Oyunları aç"; page->rows.push_back(std::move(row));
+			}
+		} else {
+			const std::string core=key.substr(6);
+			if(core!="cps1" && core!="cps2" && core!="neogeo")throw std::runtime_error("Oyun sistemi geçersiz.");
+			page->title="Games · "+std::string(core=="neogeo"?"NeoGeo":core=="cps1"?"CPS1":"CPS2");
+			auto catalog=json(read(m_paths.data+"/games.json"));
+			std::map<std::string,std::string> supported;
+			for(auto value:array(field(catalog.get(),"games"))) if(str(value,"core")==core) supported[str(value,"id")]=str(value,"title");
+			std::vector<std::string> roots{"/media/hdd/games/roms", "/media/usb/games/roms"};
+			if(std::filesystem::exists(m_paths.gamesConfig)) {
+				auto config=json(read(m_paths.gamesConfig));
+				auto values=field(config.get(),"roots");
+				if(values && json_object_is_type(values,json_type_array)) {
+					if(json_object_array_length(values)>64)throw std::runtime_error("Çok fazla oyun klasörü var.");
+					for(size_t i=0;i<json_object_array_length(values);++i){auto value=json_object_array_get_idx(values,i);if(json_object_is_type(value,json_type_string))roots.push_back(json_object_get_string(value));}
+				}
+			}
+			std::set<std::string> seen;
+			for(const auto &root:roots) for(const auto &directory:{std::filesystem::path(root),std::filesystem::path(root)/core}) {
+				if(!directory.is_absolute())continue;
+				std::error_code error;unsigned inspected=0;
+				for(std::filesystem::directory_iterator it(directory,error),end;it!=end&&!error;it.increment(error)) {
+					if(generation!=m_generation||m_stop)return page;
+					if(++inspected>20000)break;
+					std::string extension=it->path().extension();if(extension!=".zip")continue;
+					std::string id=it->path().stem();auto found=supported.find(id);
+					if(found==supported.end()||seen.count(id)||!it->is_regular_file(error))continue;
+					seen.insert(id);Row row;row.id=id;row.kind="game-file";row.group=core;
+					row.name=found->second;row.reference=it->path();row.extension=".zip";
+					row.detail=(core=="neogeo"?"NeoGeo":core=="cps1"?"CPS1":"CPS2")+std::string(" · ")+id+" · OK ile oyna";
+					page->rows.push_back(std::move(row));
+				}
+			}
+			std::sort(page->rows.begin(),page->rows.end(),[](const Row&a,const Row&b){return a.name<b.name;});
+			if(page->rows.empty())page->error="Uyumlu oyun bulunamadı. Bağlı diskteki games/roms klasörünü kontrol edin.";
+		}
+		remember(key,page);return page;
+	}
+
 	if (key == "media" || key.rfind("media:",0)==0) {
 		// Directory IO/metadata belongs to the existing native worker, never the
 		// GUI thread. Browsing is shallow; only an opened directory is scanned.
@@ -400,7 +447,7 @@ std::shared_ptr<Page> Model::load(const std::string& key, bool force, unsigned g
 			if(statusError || (!directory && !i->is_regular_file(statusError)))continue;
 			std::string extension=i->path().extension();std::transform(extension.begin(),extension.end(),extension.begin(),[](unsigned char c){return std::tolower(c);});
 			if(!directory && !extensions.count(extension))continue;
-			Row row;row.name=name;row.reference=i->path().string();row.group="media";row.kind=directory?"media-folder":"media-file";row.extension=extension;row.detail=directory?"Klasör":extension.substr(1)+" · EMC ile oynat";
+			Row row;row.name=name;row.reference=i->path().string();row.group="media";row.kind=directory?"media-folder":"media-file";row.extension=extension;row.detail=directory?"Klasör":extension.substr(1)+" · Oynat";
 			if(directory)page->rows.push_back(std::move(row));
 			else {
 				if(extension==".ts" || extension==".trp") {
@@ -421,16 +468,17 @@ std::shared_ptr<Page> Model::load(const std::string& key, bool force, unsigned g
 		if(page->rows.empty())page->error="Bu klasörde medya dosyası yok.";
 		remember(key,page);return page;
 	}
-	Account account; { std::lock_guard<std::mutex> guard(m_mutex); account = m_account; }
+	Account account; { std::lock_guard<std::mutex> guard(m_mutex); account = key == "nostalji" ? m_nostaljiAccount : m_account; }
 	if (!account.valid()) {
-		page->title = "IPTV"; Row login; login.kind = "login"; login.name = "IPTV hesabı ekle"; page->rows.push_back(login); return page;
+		page->title = key == "nostalji" ? "Nostalji TV" : "IPTV"; Row login; login.kind = key == "nostalji" ? "nostalji-login" : "login"; login.name = page->title + " hesabı ekle"; page->rows.push_back(login); return page;
 	}
 	std::string cache = m_paths.cache + "/" + digest(account.scope() + "|" + key) + ".json.gz";
 	if (!force && std::filesystem::exists(cache)) {
 		try { auto root = json(readCache(cache)); page->title = str(root.get(), "title"); for (auto value : array(field(root.get(), "rows"))) page->rows.push_back(rowFrom(value)); remember(key, page); return page; } catch (...) { page->rows.clear(); }
 	}
 	std::string group = "live", id, action, parameter;
-	if (key == "iptv") { action = "get_live_categories"; page->title = "IPTV"; }
+	if (key == "nostalji") { action = "get_live_streams"; page->title = "Nostalji TV"; }
+	else if (key == "iptv") { action = "get_live_categories"; page->title = "IPTV"; }
 	else if (key.rfind("categories:", 0) == 0) { group = key.substr(11); if (group != "vod" && group != "series") throw std::runtime_error("Kategori geçersiz."); action = "get_" + group + "_categories"; page->title = group == "vod" ? "Filmler" : "Diziler"; }
 	else {
 		auto first = key.find(':'); auto next = key.find(':', first + 1); if (first == std::string::npos || next == std::string::npos) throw std::runtime_error("Liste kimliği geçersiz.");
@@ -455,6 +503,16 @@ std::shared_ptr<Page> Model::load(const std::string& key, bool force, unsigned g
 		for (auto& pair : seasons) page->rows.push_back(std::move(pair.second));
 	} else for (auto value : array(root.get())) {
 		Row r; r.group = group; r.scope = account.scope();
+		if (key == "nostalji") {
+			// Select the named service, never an arbitrary first channel or a fixed ID.
+			auto name = str(value, "name");
+			for (const auto& letter : {std::string("İ"), std::string("ı")}) {
+				for (size_t at = 0; (at = name.find(letter, at)) != std::string::npos; ++at) name.replace(at, letter.size(), "i");
+			}
+			std::string canonical;
+			for (unsigned char c : name) if (c < 128 && std::isalnum(c)) canonical += std::tolower(c);
+			if (canonical != "nostaljitv") continue;
+		}
 		if (action.find("_categories") != std::string::npos) {
 			r.id = str(value, "category_id"); if (!digits(r.id)) continue;
 			r.name = categoryName(str(value, "category_name", "Kategori"), group); r.kind = "category";
@@ -464,6 +522,12 @@ std::shared_ptr<Page> Model::load(const std::string& key, bool force, unsigned g
 			r.kind = group == "series" ? "series" : "stream"; r.extension = extension(str(value, "container_extension"), group == "live" ? account.output : "mp4"); r.key = "iptv:" + r.scope + ":" + r.group + ":" + r.id;
 		}
 		page->rows.push_back(std::move(r));
+	}
+	if (key == "nostalji") {
+		if (page->rows.empty()) throw std::runtime_error("Sunucuda Nostalji TV kanalı bulunamadı. Yeşil tuşla yeniden deneyin.");
+		if (page->rows.size() != 1) throw std::runtime_error("Sunucuda birden fazla Nostalji TV kanalı var. Kanal adlarını kontrol edin.");
+		page->rows[0].name = "Nostalji TV";
+		page->rows[0].detail = "Canlı yayın";
 	}
 	if (key == "iptv") {
 		auto rank = [](const Row& r) { return r.name == "Türk Ulusal" ? 0 : r.name == "Spor" ? 1 : r.name == "Haber" ? 2 : 3; };
@@ -475,14 +539,19 @@ std::shared_ptr<Page> Model::load(const std::string& key, bool force, unsigned g
 	remember(key, page); return page;
 }
 std::string Model::service(const Row& row) const {
-	if(row.kind=="media-file" && row.group=="media")return row.reference;
+	if(row.kind=="game-file" || (row.kind=="media-file" && row.group=="media"))return row.reference;
 	if (!row.playable()) return "";
 	if (row.group == "tv") return row.reference;
-	Account account; { std::lock_guard<std::mutex> guard(m_mutex); account = m_account; }
+	Account account; bool nostalji;
+	{ std::lock_guard<std::mutex> guard(m_mutex); nostalji = row.scope == m_nostaljiAccount.scope(); account = nostalji ? m_nostaljiAccount : m_account; }
 	if (!account.valid() || row.scope != account.scope() || !digits(row.id)) return "";
 	std::string folder = row.group == "live" ? "live" : row.group == "vod" ? "movie" : row.group == "episode" ? "series" : "";
 	if (folder.empty()) return "";
-	std::string url = account.url + "/" + folder + "/" + quote(account.username) + "/" + quote(account.password) + "/" + row.id + "." + (row.group == "live" ? account.output : extension(row.extension, "mp4"));
+	std::string url = account.url + "/" + folder + "/" + quote(account.username) + "/" + quote(account.password) + "/" + row.id;
+	// The dedicated Nostalji provider advertises /live/user/pass/id with an
+	// output_format query in its authenticated M3U. The API still supplies id.
+	if (nostalji && row.group == "live") url += "?output_format=" + quote(account.output);
+	else url += "." + (row.group == "live" ? account.output : extension(row.extension, "mp4"));
 	// Enigma2's service reference escapes ':' only, not the already quoted URL.
 	std::string escaped; for (char c : url) escaped += c == ':' ? "%3a" : std::string(1, c);
 	return "4097:0:1:0:0:0:0:0:0:0:" + escaped + ":" + row.name;

@@ -15,6 +15,7 @@
 #include <stack>
 #include <list>
 #include <vector>
+#include <future>
 
 #include <string>
 #include <lib/base/elock.h>
@@ -75,6 +76,7 @@ struct gOpcode
 		incrementSpinner,
 
 		shutdown,
+		externalDisplay,
 
 		setCompositing,
 		sendShow,
@@ -192,6 +194,7 @@ struct gOpcode
 		} *setOffset;
 
 		gCompositingData *setCompositing;
+		std::promise<int> *externalDisplay;
 
 		struct psetShowHideInfo
 		{
@@ -253,12 +256,17 @@ class gRC : public iObject, public sigc::trackable
 	ePtr<gCompositingData> m_compositing;
 
 	int m_prev_idle_count;
+	bool m_externalDisplaySuspended = false;
+	int m_externalSpinnerOnOff = 1;
 
 public:
 	gRC();
 	virtual ~gRC();
 
 	void submit(const gOpcode &o);
+	// Completes after all preceding render commands and their GPU work.
+	int suspendForExternalDisplay();
+	void resumeAfterExternalDisplay();
 
 	sigc::signal<void()> notify;
 

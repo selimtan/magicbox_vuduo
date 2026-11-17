@@ -1,2 +1,7 @@
-# Preserve the exact R9 public input checksums on Windows and Linux.
+# Preserve exact public input checksums on Windows and Linux.
 * -text
+# Unified diff context deliberately preserves upstream indentation and whitespace.
+*.patch -whitespace
+# Vendored API headers keep upstream formatting.
+games/libretro.h -whitespace
+meta-magicbox/recipes-games/**/libretro.h -whitespace

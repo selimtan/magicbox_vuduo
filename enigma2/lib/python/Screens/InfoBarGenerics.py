@@ -58,7 +58,7 @@ from Screens.Menu import MainMenu, mdom
 
 
 def isStandardInfoBar(self):
-	return self.__class__.__name__ in ("InfoBar", "MagicBoxHome")
+	return self.__class__.__name__ == "InfoBar"
 
 
 class ResumePoints():

@@ -199,8 +199,6 @@ class Menu(Screen, ProtectedScreen):
 	def __init__(self, session, parent, PluginLanguageDomain=None):
 		self.parentmenu = parent
 		self.pluginLanguageDomain = PluginLanguageDomain
-		if any(p and (p.__class__.__name__ == 'MagicBoxHome' or getattr(p, '_magicbox_adapted', False)) for p, _ in session.dialog_stack):
-			self.MENU_IMAGES = False  # The native Settings frame uses text rows.
 		Screen.__init__(self, session)
 		self.menulength = 0
 		self["key_blue"] = StaticText("")

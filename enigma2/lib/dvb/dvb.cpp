@@ -738,6 +738,17 @@ void eDVBResourceManager::setUsbTuner()
 	}
 }
 
+bool eDVBResourceManager::setNativeFrontendSlotInformation(int slot, const std::string& description, bool enabled, bool dvbs2, int frontendId)
+{
+	bool found = false;
+	for (auto i = m_frontend.begin(); i != m_frontend.end(); ++i)
+		if (i->m_frontend->setSlotInfo(slot, description.c_str(), enabled, dvbs2, frontendId))
+			found = true;
+	for (auto i = m_simulate_frontend.begin(); i != m_simulate_frontend.end(); ++i)
+		i->m_frontend->setSlotInfo(slot, description.c_str(), enabled, dvbs2, frontendId);
+	return found;
+}
+
 PyObject *eDVBResourceManager::setFrontendSlotInformations(ePyObject list)
 {
 	if (!PyList_Check(list))

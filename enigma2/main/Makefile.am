@@ -49,6 +49,9 @@ enigma2_LDADD = \
 
 enigma2_LDFLAGS = -Wl,--export-dynamic
 
+# Native application/configuration startup has a C++ recovery boundary.
+enigma.$(OBJEXT): CXXFLAGS += -fexceptions
+
 if HAVE_GIT_DIR
 GIT_DIR = $(top_srcdir)/.git
 GIT = git --git-dir=$(GIT_DIR)

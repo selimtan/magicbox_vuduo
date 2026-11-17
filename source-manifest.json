@@ -3,7 +3,7 @@
   "oe_core": "0e452344349e700c4a2a7180d61941ce75c5541e",
   "enhancedmoviecenter": "23dc058965d4743b1d884a6dae63054c047ef2d4",
   "servicemp3": "bdb5a908276b69a913ca50cb8c274d1b5977ad82",
-  "patch_sha256": "8ed43a818a4858c0a3aa0c70c47833870e135b1de6dc8026454bf16144ad49b8",
+  "patch_sha256": "44627ec99986c744c17272060814edb4e8c702ec0cd5cb1b30bc9d47e0d79411",
   "files": [
     {
       "path": "meta-magicbox/classes/magicbox-plugin-languages.bbclass",
@@ -19,6 +19,176 @@
       "path": "meta-magicbox/recipes-core/glibc/glibc-locale_%.bbappend",
       "bytes": 205,
       "sha256": "ac3512ff736f2738357b808f460db0d6cb9d7d53096d0b9206e84d8a0db832d6"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/fba/files/core-video.h",
+      "bytes": 415,
+      "sha256": "ee01f9a4992caab6526c8267e2774b28c6b5bb45f60a5cce279aa88b5320a9af"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/fba/files/cps1-frontend.cpp",
+      "bytes": 20949,
+      "sha256": "37a13fd3b0d5f706dffe0c28ad8bc9c34dfa0d549b98b125a3d8d054bf0f45c2"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/fba/files/cps1-optimized.patch",
+      "bytes": 589390,
+      "sha256": "fe607af65cb58f7927463e29bba3b41d6640b0beed577cf8b9d955c62a9ee3ea"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/fba/files/cps2-frontend.cpp",
+      "bytes": 21351,
+      "sha256": "6572535b2483e9411fc5c7e8f7e1a720799f87c7dd8a2ee0665d72e56f68e264"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/fba/files/cps2-optimized.patch",
+      "bytes": 319514,
+      "sha256": "2da0705072403bb5ce003723e87350d0a462cdd7df98f692688572b2b0d3f843"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/fba/files/gameprotocol.h",
+      "bytes": 1305,
+      "sha256": "cad03644a90e9de697f06acc1c6125c44b5a88df4fc31d600a39659caa1f2e3e"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/fba/files/libretro.h",
+      "bytes": 212482,
+      "sha256": "3e05e66cdfa2ddb8e9ac4eee6bb38ff4d735ed82e8563ef116b710089c732512"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/fba/files/magicbox_async_display.h",
+      "bytes": 3241,
+      "sha256": "6d3718332c2e57b70c4e2306e04a612c032e9559620c8b6bd79eb2564c121dbd"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/fba/files/magicbox_direct_display.h",
+      "bytes": 4828,
+      "sha256": "a099baca7b6344c3d616f2d84c1d8bc349550ba6311b1c5d9648535fffe9c243"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/fba/files/magicbox_resample.h",
+      "bytes": 920,
+      "sha256": "d6a6ed00edd53773d5bc07c958fdf92f79ea0f5916a7f24d53599b251dc2f78a"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/fba/files/magicbox_schedule.h",
+      "bytes": 728,
+      "sha256": "05e55cddd6cfde493fe2e5adfe8fa2b2d74c0e9e2e4b236f67546722989669e8"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/fba/files/native-video-cps1.patch",
+      "bytes": 7280,
+      "sha256": "636876584301f056ceae7d3334e68427b39b954bc115f7786fdc101dd9c59e45"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/fba/files/native-video-cps2.patch",
+      "bytes": 222141,
+      "sha256": "427bbec414ca783b4764b34a3aee45c9d0897a84cf4d671eb7d9d9e21e29d133"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/fba/files/native-video-neogeo.patch",
+      "bytes": 4061,
+      "sha256": "7e1795bb0453544a9f87675e5b07a9a1da14ebd714621f2e7e7f547906832d83"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/fba/files/neogeo-frontend.cpp",
+      "bytes": 20942,
+      "sha256": "82ffbbb93f3fba28ff5b99b74c6cb4e74843b0468cc8bd2b59397ed7686b1309"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/fba/files/neogeo-optimized.patch",
+      "bytes": 565429,
+      "sha256": "2b4849995aaab70ea2ed99bdaf66273a0add19a5a14885e4bc087fadcd2cb187"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/fba/files/presentprotocol.h",
+      "bytes": 1292,
+      "sha256": "4b4824480a4c6ae8c6c7c9f093c4b32c4e264654af7d626d29975cfefcf776a9"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/fba/magicbox-fba-cps1_0.2.97.29.bb",
+      "bytes": 264,
+      "sha256": "cfb325e4da291548cd37bf3f6ad6446ddf041d7fd4dfa1afb8a5b39cf1514f6a"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/fba/magicbox-fba-cps2_0.2.97.29.bb",
+      "bytes": 264,
+      "sha256": "3cb479c230ee12c0f76879a2aa300ad0c47b83730e83cd0b28fdd51ad957889f"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/fba/magicbox-fba-neogeo_0.2.97.29.bb",
+      "bytes": 268,
+      "sha256": "903911aec8a3d51f5b0d89b73afee139d313609761fbb69da97c10194435c60b"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/fba/magicbox-fba.inc",
+      "bytes": 1754,
+      "sha256": "bce7c3552acde47561093f96e1106a06666f0597ab38c8447da75f0965a955e5"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/magicbox-games/files/COPYING",
+      "bytes": 18011,
+      "sha256": "e6d6a009505e345fe949e1310334fcb0747f28dae2856759de102ab66b722cb4"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/magicbox-games/files/Makefile",
+      "bytes": 409,
+      "sha256": "0c9d2817e3dbb6d93b34f49649ec96222e40c3951cdf9da8412376ba30cc06c8"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/magicbox-games/files/core-video.h",
+      "bytes": 415,
+      "sha256": "ee01f9a4992caab6526c8267e2774b28c6b5bb45f60a5cce279aa88b5320a9af"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/magicbox-games/files/frontend.cpp",
+      "bytes": 665,
+      "sha256": "73c8dec5372e94d4a322e86d577928a4d99e99140847bc97f2314308e023babf"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/magicbox-games/files/gameprotocol.h",
+      "bytes": 1305,
+      "sha256": "cad03644a90e9de697f06acc1c6125c44b5a88df4fc31d600a39659caa1f2e3e"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/magicbox-games/files/indexed.h",
+      "bytes": 2198,
+      "sha256": "c450039bcdc0e29b6edb7affc8c870cc2aac193ac96eca8dc424b307fd3cbf4e"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/magicbox-games/files/libretro.h",
+      "bytes": 212482,
+      "sha256": "3e05e66cdfa2ddb8e9ac4eee6bb38ff4d735ed82e8563ef116b710089c732512"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/magicbox-games/magicbox-games_1.0.bb",
+      "bytes": 723,
+      "sha256": "97d8a906ec087438642389ba8c15a16e161dd8bf7c923ff32c2d43390b98abcb"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/magicbox-present/files/Makefile",
+      "bytes": 359,
+      "sha256": "62a2522962663444f2994fbf3f90653ef67490e9b375f4e72927671234f60cb2"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/magicbox-present/files/magicbox_present.c",
+      "bytes": 21162,
+      "sha256": "983765364b418b1afbf16563c787066b04d81444e434004e81f53b412f910ee5"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/magicbox-present/files/present_protocol.h",
+      "bytes": 1292,
+      "sha256": "4b4824480a4c6ae8c6c7c9f093c4b32c4e264654af7d626d29975cfefcf776a9"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/magicbox-present/files/present_sequence.h",
+      "bytes": 538,
+      "sha256": "9f289d4994bfa719038d0dbf4a6256e675149e2c3e707a6f6a50b26fe343c9c9"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/magicbox-present/magicbox-present_1.0.bb",
+      "bytes": 457,
+      "sha256": "76a598bfb8d8214158dc0f830f36b31e75caebd3f6701dea0ada2615c8f7da5c"
     },
     {
       "path": "meta-magicbox/recipes-magicbox/bootlogo/files/bootlogo",
@@ -77,13 +247,23 @@
     },
     {
       "path": "meta-magicbox/recipes-openpli/enigma2/enigma2-plugin-systemplugins-servicemp3.bbappend",
-      "bytes": 250,
-      "sha256": "fee6db4bbc7e89e64c6005f1d3cf6851cf9ec463239114c60fd24b6f14a22bdd"
+      "bytes": 554,
+      "sha256": "9f5584d2f15f4c4d426d0d0f953cbafd5fb96c7e93fb93200817d40daeff5280"
     },
     {
       "path": "meta-magicbox/recipes-openpli/enigma2/enigma2.bbappend",
-      "bytes": 1158,
-      "sha256": "85ecadde4e7c7789e59a4c257d372b6e67c3cc9370973ff38dc0690bdc7102c7"
+      "bytes": 1283,
+      "sha256": "0e2c4c9e84045ba4d9fd125af33f59f984732390e036ffda836f907947c9c02a"
+    },
+    {
+      "path": "meta-magicbox/recipes-openpli/enigma2/files/magicbox/assets/OFL.txt",
+      "bytes": 4393,
+      "sha256": "0e4cc6ece88573545be2ed25835363662a6182ba4a4c1b5c8feda52add30e8a6"
+    },
+    {
+      "path": "meta-magicbox/recipes-openpli/enigma2/files/magicbox/assets/RobotoCondensed.ttf",
+      "bytes": 371616,
+      "sha256": "dace262afcee68a5276f200d8026c57221735c0118ab5fda8c2c0d3dc409a8d0"
     },
     {
       "path": "meta-magicbox/recipes-openpli/enigma2/files/magicbox/assets/background-1920x1080.jpg",
@@ -99,11 +279,6 @@
       "path": "meta-magicbox/recipes-openpli/enigma2/files/magicbox/assets/mute.svg",
       "bytes": 423,
       "sha256": "35dcba5ab3f094b040c38b79cabdf84508500f2128124dd9e18b1f3112b88103"
-    },
-    {
-      "path": "meta-magicbox/recipes-openpli/enigma2/files/magicbox/assets/OFL.txt",
-      "bytes": 4393,
-      "sha256": "0e4cc6ece88573545be2ed25835363662a6182ba4a4c1b5c8feda52add30e8a6"
     },
     {
       "path": "meta-magicbox/recipes-openpli/enigma2/files/magicbox/assets/picons/06ed54beb778c425.png",
@@ -681,9 +856,24 @@
       "sha256": "2e516832fb1109e5ddbdaa3a0b98dbbc7885f93071e0a0c4b8544e58498abf7a"
     },
     {
-      "path": "meta-magicbox/recipes-openpli/enigma2/files/magicbox/assets/RobotoCondensed.ttf",
-      "bytes": 371616,
-      "sha256": "dace262afcee68a5276f200d8026c57221735c0118ab5fda8c2c0d3dc409a8d0"
+      "path": "meta-magicbox/recipes-openpli/enigma2/files/magicbox/assets/tab-selected-150.svg",
+      "bytes": 186,
+      "sha256": "a963722fb2ad4444b39718b42422e97b1bb3b17d20b4572aab8832ad066f1d19"
+    },
+    {
+      "path": "meta-magicbox/recipes-openpli/enigma2/files/magicbox/assets/tab-selected-160.svg",
+      "bytes": 186,
+      "sha256": "cabf28a887d858e6059b5207d02c84f708556d7715f1708a581b6392cbcd8f9e"
+    },
+    {
+      "path": "meta-magicbox/recipes-openpli/enigma2/files/magicbox/assets/tab-selected-170.svg",
+      "bytes": 186,
+      "sha256": "a207136e505613333d09d5ca7580478c3ceb379e21302ad8973a704051434b91"
+    },
+    {
+      "path": "meta-magicbox/recipes-openpli/enigma2/files/magicbox/assets/tab-selected-180.svg",
+      "bytes": 186,
+      "sha256": "c0115c955feaa8a8b9b261282c2ac44064cadcd2594d3e25b851713a457ee4fe"
     },
     {
       "path": "meta-magicbox/recipes-openpli/enigma2/files/magicbox/assets/tab-selected-190.svg",
@@ -691,9 +881,24 @@
       "sha256": "abc7f15fbcf02502c14de15269e68e12667706f66b657f890d8573591a74bee2"
     },
     {
+      "path": "meta-magicbox/recipes-openpli/enigma2/files/magicbox/assets/tab-selected-210.svg",
+      "bytes": 186,
+      "sha256": "8b20b633d76328de8305b9b83cd20190718b7fd17154b89681828dedff524ead"
+    },
+    {
       "path": "meta-magicbox/recipes-openpli/enigma2/files/magicbox/assets/tab-selected-220.svg",
       "bytes": 186,
       "sha256": "7ec96f6b0cc781af89368ab55cdef6d875b0319332745c8d770f664eb68295f0"
+    },
+    {
+      "path": "meta-magicbox/recipes-openpli/enigma2/files/magicbox/assets/tab-selected-230.svg",
+      "bytes": 186,
+      "sha256": "efa6e97f93d4df8859ad77a17dbc24d540241f6e0e34c9612f0e1f89bd1dd226"
+    },
+    {
+      "path": "meta-magicbox/recipes-openpli/enigma2/files/magicbox/assets/tab-selected-240.svg",
+      "bytes": 186,
+      "sha256": "6b1154aaecc733d4a400c27b54f39f445e9fae02466cb123370000c9b9a0a5ed"
     },
     {
       "path": "meta-magicbox/recipes-openpli/enigma2/files/magicbox/assets/unhandled-key.svg",
@@ -711,14 +916,19 @@
       "sha256": "ddd7ed37143304e23fcf9efa1e04dd68fa247931dcfb1bd0b70f9eb1fae78baf"
     },
     {
+      "path": "meta-magicbox/recipes-openpli/enigma2/files/magicbox/games.json",
+      "bytes": 73107,
+      "sha256": "c84867eb7a8e88f05e5995523145c11bbd094a152a94c770d29d189429173648"
+    },
+    {
       "path": "meta-magicbox/recipes-openpli/enigma2/files/magicbox/skin.xml",
       "bytes": 1409,
       "sha256": "8556109bca8f1448080328234a3b5ca2b30a1ee061c67fe8efc34558a59cac4b"
     },
     {
       "path": "meta-magicbox/recipes-openpli/enigma2/files/magicbox-native.patch",
-      "bytes": 213431,
-      "sha256": "8ed43a818a4858c0a3aa0c70c47833870e135b1de6dc8026454bf16144ad49b8"
+      "bytes": 440062,
+      "sha256": "44627ec99986c744c17272060814edb4e8c702ec0cd5cb1b30bc9d47e0d79411"
     },
     {
       "path": "meta-magicbox/recipes-openpli/enigma2/files/magicbox-stream-cancel.patch",
@@ -757,8 +967,8 @@
     },
     {
       "path": "meta-magicbox/recipes-openpli/images/magicbox-image.bb",
-      "bytes": 4667,
-      "sha256": "b12270ad3de483ad7ddf1d3574dec6bb26b1ac08ed0662ba9c1acee711a2fa62"
+      "bytes": 5037,
+      "sha256": "f3b7aa89a4b6f5735fa7f3093393785ab76f9ccfa52a2008dbab4eccf8d4d804"
     }
   ],
   "layers": {

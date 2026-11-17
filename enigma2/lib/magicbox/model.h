@@ -33,7 +33,9 @@ struct Account {
 };
 struct Paths {
 	std::string data = "/usr/share/enigma2/magicbox";
+	std::string gamesConfig = "/etc/enigma2/magicbox-games/paths.json";
 	std::string account = "/etc/enigma2/magicbox-iptv/account.json";
+	std::string nostaljiAccount = "/etc/enigma2/magicbox-nostalji/account.json";
 	std::string favorites = "/etc/enigma2/magicbox-favorites/favorites.json";
 	std::string cache = "/tmp/magicbox-iptv-cache-native";
 	std::string channels = "/etc/enigma2/magicbox-tkgs/channels.json";
@@ -58,7 +60,7 @@ public:
 	bool favorite(const Row& row) const;
 	void toggle(const Row& row, const Callback& callback);
 	bool hasAccount() const;
-	void saveAccount(const Account& account, const Callback& callback);
+	void saveAccount(const Account& account, const Callback& callback, bool nostalji = false);
 	std::string service(const Row& row) const;
 	void cancel();
 	static std::string digest(const std::string& value);
@@ -73,7 +75,7 @@ private:
 	std::deque<std::string> m_lru;
 	std::vector<Row> m_favorites;
 	std::unordered_set<std::string> m_favoriteKeys;
-	Account m_account;
+	Account m_account, m_nostaljiAccount;
 	bool m_corruptFavorites = false;
 	std::atomic<bool> m_stop{false};
 	std::atomic<unsigned> m_generation{0};

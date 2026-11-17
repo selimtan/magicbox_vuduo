@@ -9,6 +9,7 @@
 #include <sstream>
 #include <vector>
 #include <array>
+#include <map>
 
 namespace MagicBoxDrawing {
 gPixmap *smoothPixmap(gPixmap *source, const eSize &target) {
@@ -38,19 +39,18 @@ gPixmap *smoothPixmap(gPixmap *source, const eSize &target) {
 
 void selectedTab(gPainter &painter, int x, int logicalWidth, int canvasWidth, int canvasHeight) {
 	// Rasterize each width once, directly at the output size. No scaled blits.
-	static std::array<ePtr<gPixmap>, 2> tabs;
+	static std::map<int, ePtr<gPixmap>> tabs;
 	static int cachedWidth = 0, cachedHeight = 0;
 	if (canvasWidth != cachedWidth || canvasHeight != cachedHeight) {
-		for (auto &tab : tabs) tab = nullptr;
+		tabs.clear();
 		cachedWidth = canvasWidth; cachedHeight = canvasHeight;
 	}
-	const int index = logicalWidth == 220 ? 1 : 0;
-	if (!tabs[index]) {
+	if (!tabs[logicalWidth]) {
 		const std::string path = "/usr/share/enigma2/magicbox/assets/tab-selected-" + std::to_string(logicalWidth) + ".svg";
-		loadSVG(tabs[index], path.c_str(), 0, (logicalWidth + 7) * canvasWidth / 1280, 44 * canvasHeight / 720);
-		if (tabs[index]) getDesktop(0)->makeCompatiblePixmap(*tabs[index]);
+		loadSVG(tabs[logicalWidth], path.c_str(), 0, (logicalWidth + 7) * canvasWidth / 1280, 44 * canvasHeight / 720);
+		if (tabs[logicalWidth]) getDesktop(0)->makeCompatiblePixmap(*tabs[logicalWidth]);
 	}
-	if (tabs[index]) painter.blit(tabs[index], ePoint(x * canvasWidth / 1280, 126 * canvasHeight / 720), eRect(), gPainter::BT_ALPHABLEND);
+	if (tabs[logicalWidth]) painter.blit(tabs[logicalWidth], ePoint(x * canvasWidth / 1280, 126 * canvasHeight / 720), eRect(), gPainter::BT_ALPHABLEND);
 }
 }
 
@@ -100,11 +100,13 @@ int eMagicBoxFrame::event(int ev, void* data, void* data2) {
 	auto box = [w, h](int x, int y, int a, int b) { return eRect(x*w/1280, y*h/720, a*w/1280, b*h/720); };
 	auto fill = [&](int x, int y, int a, int b, unsigned color) { p.setForegroundColor(gRGB(color)); p.fill(box(x,y,a,b)); };
 	ePtr<gFont> font = new gFont("MagicBox", 24*h/720), small = new gFont("MagicBox",18*h/720);
-	auto text = [&](int x, int y, int a, int b, const std::string& value, unsigned color, bool tiny = false) { p.setForegroundColor(gRGB(color)); p.setFont(tiny ? small : font); p.renderText(box(x,y,a,b), value, gPainter::RT_VALIGN_CENTER | gPainter::RT_ELLIPSIS | gPainter::RT_BLEND); };
+	auto text = [&](int x, int y, int a, int b, const std::string& value, unsigned color, bool tiny = false, bool center = false) { p.setForegroundColor(gRGB(color)); p.setFont(tiny ? small : font); p.renderText(box(x,y,a,b), value, gPainter::RT_VALIGN_CENTER | gPainter::RT_ELLIPSIS | gPainter::RT_BLEND | (center ? gPainter::RT_HALIGN_CENTER : 0)); };
 	if (auto background = magicBoxBackground(w)) p.blit(background, ePoint(0,0)); else fill(0,0,1280,720,0x000718);
 	fill(30,125,1220,46,0x06132f);
-	MagicBoxDrawing::selectedTab(p,820,220,w,h);
-	text(100,126,120,44,"TV",0xabc9dc); text(280,126,130,44,"IPTV",0xabc9dc); text(455,126,145,44,"MEDYA",0xabc9dc); text(635,126,185,44,"FAVORITES",0xabc9dc); text(860,126,180,44,"SETTINGS",0xedf6ff);
+	for (const auto& tab : MagicBoxDrawing::tabs) {
+		if (tab.id == 4) MagicBoxDrawing::selectedTab(p,tab.x,tab.width,w,h);
+		text(tab.x,126,tab.width,44,tab.label,tab.id == 4 ? 0xedf6ff : 0xabc9dc,false,true);
+	}
 	text(40,178,1200,31,m_text,0xb9d9ed); fill(38,214,1208,432,0x2bc9ed); fill(40,216,1204,428,0x07142f);
 	fill(0,663,1280,2,0x32dcff); fill(0,665,1280,55,0x06162e);
 	text(39,675,1100,31,"OK  Seç     EXIT  Geri     MENU  Settings",0xabc9dc,true);

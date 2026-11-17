@@ -1,10 +1,6 @@
 installdir = $(pkglibdir)/python/Screens
 
 install_PYTHON = \
-	MagicBoxHome.py \
-	MagicBoxMedia.py \
-	MagicBoxAccount.py \
-	MagicBoxTKGS.py \
 	AudioSelection.py ChannelSelection.py CopyFiles.py InfoBar.py \
 	Menu.py	MessageBox.py Screen.py ServiceScan.py TimerEdit.py \
 	MovieSelection.py Setup.py About.py HarddiskSetup.py FixedMenu.py \
@@ -19,6 +15,6 @@ install_PYTHON = \
 	SleepTimerEdit.py Opkg.py RdsDisplay.py Globals.py \
 	SessionGlobals.py LocationBox.py WizardLanguage.py TaskView.py Rc.py VirtualKeyBoard.py \
 	TextBox.py FactoryReset.py RecordPaths.py UnhandledKey.py ServiceStopScreen.py \
-	InputDeviceSetup.py DVD.py SoftwareUpdate.py AutoDiseqc.py InstallWizard.py ScreenSaver.py \
-	Hotkey.py StreamingClientsInfo.py SoftcamSetup.py FlashImage.py SetupFallbacktuner.py \
+	InputDeviceSetup.py DVD.py  AutoDiseqc.py InstallWizard.py ScreenSaver.py \
+	Hotkey.py StreamingClientsInfo.py SoftcamSetup.py  SetupFallbacktuner.py \
 	SkinSelector.py ChangePassword.py
