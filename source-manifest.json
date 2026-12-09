@@ -26,6 +26,16 @@
       "sha256": "a5487ef7a5ffba4ee981a9bc2d0cfce9ea0eae2bef978a4a89337fb0173dfab8"
     },
     {
+      "path": "meta-magicbox/lib/magicbox_pack_game_files.py",
+      "bytes": 2365,
+      "sha256": "34acc1f4d80f77ed4e16cbf56ac7bcff64b913ef01461bd8d332165a2d5bfba7"
+    },
+    {
+      "path": "meta-magicbox/recipes-bsp/linux/linux-vuduo_3.9.6.bbappend",
+      "bytes": 174,
+      "sha256": "28e1609b806c9da4488d409bcba9bcd78d52281a315dde724c694b60c729caca"
+    },
+    {
       "path": "meta-magicbox/recipes-core/base-files/base-files_%.bbappend",
       "bytes": 264,
       "sha256": "848d302f864b3a6a7af7ff3fb7fb105ef8c54d776be67cad6b0e8b36b974bb19"
@@ -172,8 +182,8 @@
     },
     {
       "path": "meta-magicbox/recipes-games/computers/files/megadrive-frontend.patch",
-      "bytes": 8231,
-      "sha256": "9b5ca1669dabb2455e0a138f42683b78a30d1ce5a33f89f5e08e5b283813bd6c"
+      "bytes": 8294,
+      "sha256": "20c1367df12a1dcc077c27420003d30b2c076b4f011fad21b022f7b6d8ed1995"
     },
     {
       "path": "meta-magicbox/recipes-games/computers/files/megadrive-indexed.patch",
@@ -917,8 +927,8 @@
     },
     {
       "path": "meta-magicbox/recipes-games/computers/magicbox-megadrive_1.0.bb",
-      "bytes": 9066,
-      "sha256": "c22195c9c0cac7d55935d28d8425682d9ee54085e8ce7600ce7e85dd94b8115e"
+      "bytes": 9096,
+      "sha256": "51d5768f039fd311a03098bd26bc32da3105fbcf852c1e1b37f8a34511a3a8a1"
     },
     {
       "path": "meta-magicbox/recipes-games/computers/magicbox-snes2010_1.52.bb",
@@ -927,8 +937,8 @@
     },
     {
       "path": "meta-magicbox/recipes-games/computers/magicbox-snes_1.36.bb",
-      "bytes": 66626,
-      "sha256": "09368547dfb02bce36e0bf52f860130a9a41de4c8c61be58605d25b9f1cc8321"
+      "bytes": 66745,
+      "sha256": "8d57531e6e1601890c29056c7159606c9f73434b5c65ce55e758eb3c168300c6"
     },
     {
       "path": "meta-magicbox/recipes-games/fba/files/Makefile.atari",
@@ -1327,8 +1337,8 @@
     },
     {
       "path": "meta-magicbox/recipes-games/magicbox-gamepads/magicbox-gamepads_1.0.bb",
-      "bytes": 1129,
-      "sha256": "e17b14319640ecb7575c8e8f2a7ebf3c78eca9f74b373b636b888de4c2d0d855"
+      "bytes": 1134,
+      "sha256": "6e9bafd1cce7531429199c552050d1e6428a2c34f62e983cf17e8e41f47dc316"
     },
     {
       "path": "meta-magicbox/recipes-games/magicbox-games/files/COPYING",
@@ -2222,8 +2232,8 @@
     },
     {
       "path": "meta-magicbox/recipes-openpli/images/magicbox-image.bb",
-      "bytes": 6703,
-      "sha256": "9334c21e9615d549fd040851d4e637700ca660587c26f53e930df9ad8b6a1608"
+      "bytes": 8523,
+      "sha256": "eeaf1bcc5598d8d017b5f9e6ad59932ee956ce23a3adc96f700723eeba6a24fe"
     }
   ],
   "layers": {

@@ -78,9 +78,9 @@ Upstream-Status: Inappropriate [Magic Box runtime]
 +#ifdef MAGICBOX_MEGADRIVE_PACED
 +        variables["picodrive_renderer"] = "good";
 +#endif
- #elif defined(MAGICBOX_SNES)
-         const MagicBoxStart::Profile bootProfile;
- #else
+ #elif defined(MAGICBOX_AMIGA_WHDLOAD)
+         variables["puae_video_resolution"] = "lores";
+         variables["puae_video_vresolution"] = "single";
 @@ -781,7 +799,7 @@
          CORE(retro_set_audio_sample_batch); CORE(retro_set_input_poll); CORE(retro_set_input_state);
          CORE(retro_get_system_info); CORE(retro_init); CORE(retro_deinit); CORE(retro_get_system_av_info); CORE(retro_load_game);

@@ -6,6 +6,26 @@ DISTRO_VERSION = "2.0.0"
 IMAGE_BASENAME = "magicbox"
 IMAGE_INSTALL_remove = "distro-feed-configs 3rd-party-feed-configs openpli-bootlogo"
 IMAGE_INSTALL += "magicbox-config magicbox-bootlogo os-release"
+
+# The native Enigma2 build no longer supplies these built-in Python plugins.
+IMAGE_INSTALL_remove += " \
+    enigma2-plugin-extensions-cutlisteditor \
+    enigma2-plugin-extensions-graphmultiepg \
+    enigma2-plugin-extensions-mediaplayer \
+    enigma2-plugin-extensions-mediascanner \
+    enigma2-plugin-extensions-pictureplayer \
+    enigma2-plugin-systemplugins-commoninterfaceassignment \
+    enigma2-plugin-systemplugins-fastscan \
+    enigma2-plugin-systemplugins-hdmicec \
+    enigma2-plugin-systemplugins-hotplug \
+    enigma2-plugin-systemplugins-osd3dsetup \
+    enigma2-plugin-systemplugins-osdpositionsetup \
+    enigma2-plugin-systemplugins-positionersetup \
+    enigma2-plugin-systemplugins-satfinder \
+    enigma2-plugin-systemplugins-videomode \
+    enigma2-plugin-systemplugins-videotune \
+    enigma2-plugin-systemplugins-wirelesslan \
+"
 # The upstream package-index task depends on building a stock OpenPLi image.
 # Our feed is collected from this image's exact manifest after verification.
 DEPENDS_remove = "package-index"
@@ -105,3 +125,27 @@ ROOTFS_POSTPROCESS_COMMAND += "magicbox_verify_branding; "
 
 # Native C++ Games and private built-in Kickstart; game disks stay on user storage.
 IMAGE_INSTALL_append = " magicbox-games magicbox-amiga-firmware"
+
+
+# The original Duo root partition has 944 physical eraseblocks.
+DEPENDS_append_vuduo = " squashfs-tools-native"
+IMAGE_INSTALL_append_vuduo = " kernel-module-squashfs"
+MKUBIFS_ARGS_vuduo = "-m 2048 -e 126976 -c 944 -F -x zlib"
+
+python magicbox_pack_game_files() {
+    import runpy
+
+    script = bb.utils.which(d.getVar('BBPATH'), 'lib/magicbox_pack_game_files.py')
+    if not script:
+        bb.fatal('The Magic Box Games packaging helper is absent')
+    try:
+        runpy.run_path(script)['pack'](
+            d.getVar('IMAGE_ROOTFS'),
+            d.getVar('STAGING_SBINDIR_NATIVE') + '/mksquashfs',
+            d.getVar('T') + '/packed-games-manifest.json',
+        )
+    except Exception as error:
+        bb.fatal('Could not package the Magic Box Games files: %s' % error)
+}
+do_rootfs[file-checksums] += "${@bb.utils.which(d.getVar('BBPATH'), 'lib/magicbox_pack_game_files.py')}:True"
+ROOTFS_POSTPROCESS_COMMAND_append_vuduo = " magicbox_pack_game_files; "

@@ -3,13 +3,13 @@ LICENSE = "PicoDrive & GPLv2+ & MIT & Unlicense & Zlib"
 NO_GENERIC_LICENSE[PicoDrive] = "COPYING"
 LIC_FILES_CHKSUM = "file://COPYING;md5=4613340462793d879916d43aa44d4236 \
     file://${WORKDIR}/COPYING;md5=eb723b61539feef013de476e68b5c50a \
-    file://pico/sound/emu2413/LICENSE;md5=70989f14879d253d6fbc4705c605202f \
-    file://platform/common/dr_libs/LICENSE;md5=e72738c34d7259ee6cf57771ec5e9dec \
+    file://${WORKDIR}/emu2413-${EMU2413_REV}/LICENSE;md5=70989f14879d253d6fbc4705c605202f \
+    file://${WORKDIR}/dr_libs-${DR_LIBS_REV}/LICENSE;md5=e72738c34d7259ee6cf57771ec5e9dec \
     file://zlib/README;md5=dbe6a74f09223d96e81d13a117e45e0e"
 COMPATIBLE_MACHINE = "vuduo"
 PR = "r0.magicbox12"
 PARALLEL_MAKE = "-j 1"
-DEPENDS = "openssl"
+DEPENDS = "openssl zlib"
 RDEPENDS_${PN} += "alsa-lib magicbox-present magicbox-gamepads"
 
 PICODRIVE_REV = "26ecb2b6358fefba24e3d68b9eb2efba7f10d5ee"

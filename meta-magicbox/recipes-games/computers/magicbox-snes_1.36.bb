@@ -737,3 +737,6 @@ FILES_${PN} = "${libdir}/magicbox/games/snes_libretro.so ${libdir}/magicbox/game
 FILES_${PN} += "${libdir}/magicbox/games/snes-raster-spc/snes_libretro.so ${libdir}/magicbox/games/snes-raster-spc/snespgo_libretro.so"
 FILES_${PN} += "${libdir}/magicbox/games/snes-raster-spc-reserve/snes_libretro.so ${libdir}/magicbox/games/snes-raster-spc-reserve/snespgo_libretro.so"
 FILES_${PN} += "${libdir}/magicbox/games/snes-raster-peace/snes_libretro.so ${libdir}/magicbox/games/snes-raster-peace/snespgo_libretro.so"
+
+# These .so symlinks are runtime libretro loader aliases for the packaged cores.
+INSANE_SKIP_${PN}_append = " dev-so"
