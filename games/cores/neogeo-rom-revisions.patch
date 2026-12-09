@@ -1,0 +1,65 @@
+--- a/src/burn/drv/neogeo/d_neogeo.cpp
++++ b/src/burn/drv/neogeo/d_neogeo.cpp
+@@ -12239,7 +12239,24 @@
+ 	{ "202-v1.v1",    0x080000, 0xdebeb8fb, 5 | BRF_SND },           //  5 Sound data
+ };
+ 
+-STDROMPICKEXT(puzzldpr, puzzldpr, neogeo)
++STDROMPICKEXT(puzzldprBase, puzzldpr, neogeo)
++
++// Extended text ROM metadata from FBNeo 8963ce1b4e504d63963582eaa1fee6f4e3d31da3.
++static BurnRomInfo puzzldprExtendedText = { "235-s1.s1", 0x020000, 0x3b13a22f, 2 | BRF_GRA };
++static bool useExtendedTextRom;
++
++void MagicBoxUsePuzzldprExtendedTextRom(bool enabled)
++{
++	useExtendedTextRom = enabled;
++}
++
++static BurnRomInfo* puzzldprPickRom(UINT32 i)
++{
++	if (i == 1 && useExtendedTextRom)
++		return &puzzldprExtendedText;
++	return puzzldprBasePickRom(i);
++}
++
+ STD_ROM_FN(puzzldpr)
+ 
+ struct BurnDriver BurnDrvpuzzldpr = {
+--- a/src/burner/libretro/libretro.cpp
++++ b/src/burner/libretro/libretro.cpp
+@@ -1209,8 +1209,12 @@
+ #endif
+ 
+ // This code is very confusing. The original code is even more confusing :(
++void MagicBoxUsePuzzldprExtendedTextRom(bool enabled);
++
+ static bool open_archive()
+ {
++	MagicBoxUsePuzzldprExtendedTextRom(false);
++	const bool puzzldpr = strcmp(BurnDrvGetTextA(DRV_NAME), "puzzldpr") == 0;
+ 	memset(g_find_list, 0, sizeof(g_find_list));
+ 
+ 	// FBA wants some roms ... Figure out how many.
+@@ -1272,8 +1276,20 @@
+         log_cb(RETRO_LOG_INFO, "[FBA] Parsing archive %s.\n", g_find_list_path[z].c_str());
+ 
+ 		ZipEntry *list = NULL;
+-		int count;
++		int count = 0;
+ 		ZipGetList(&list, &count);
++		if (puzzldpr && z == 0 && list && count > 0)
++		{
++			const int oldText = find_rom_by_crc(0x5a68d91e, list, count);
++			const int extendedText = find_rom_by_crc(0x3b13a22f, list, count);
++			if ((oldText < 0 || list[oldText].nLen != 0x010000) &&
++			    extendedText >= 0 && list[extendedText].nLen == 0x020000)
++			{
++				MagicBoxUsePuzzldprExtendedTextRom(true);
++				BurnDrvGetRomInfo(&g_find_list[1].ri, 1);
++				log_cb(RETRO_LOG_INFO, "[FBA] Neo Geo alternate text ROM: puzzldpr\n");
++			}
++		}
+ 
+ 		// Try to map the ROMs FBA wants to ROMs we find inside our pretty archives ...
+ 		for (unsigned i = 0; i < g_rom_count; i++)

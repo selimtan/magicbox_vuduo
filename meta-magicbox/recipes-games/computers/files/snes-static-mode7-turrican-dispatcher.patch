@@ -1,0 +1,70 @@
+--- a/frontend.cpp
++++ b/frontend.cpp
+@@ -112,7 +112,7 @@
+     return (primary.parent_path() / "snes2010_libretro.so").string();
+ }
+ 
+-enum class SnesProfile { None, PalStandard, PalDeep, PalDeepPcm, PalRefill, PalRefillPgo, PalRaster51, PalRaster52, PalRasterStartup, RasterSpc, NtscRasterSpcReserve, NtscRasterPeace, NtscDeep, NtscPgo, NtscRefill, NtscRefillPcm, NtscRefillClock, NtscRefillClock16, NtscRaster, NtscRasterStartup, NtscRasterReserve, NtscRasterFrames, NtscRasterPcm, NtscStatic, NtscStaticStartup, NtscStaticSpc, NtscStaticSpcArcade, NtscStaticFifa, NtscStaticWai, NtscStaticMadden, NtscStaticMystery, NtscStaticMode7Flight, NtscStaticMode7Stadium, NtscStaticMadden96Field, NtscStaticF1Roc, NtscStaticSa1, NtscStaticSa1Parallel, NtscStaticSa1Pga, NtscRasterReuse, NtscPacked };
++enum class SnesProfile { None, PalStandard, PalDeep, PalDeepPcm, PalRefill, PalRefillPgo, PalRaster51, PalRaster52, PalRasterStartup, RasterSpc, NtscRasterSpcReserve, NtscRasterPeace, NtscDeep, NtscPgo, NtscRefill, NtscRefillPcm, NtscRefillClock, NtscRefillClock16, NtscRaster, NtscRasterStartup, NtscRasterReserve, NtscRasterFrames, NtscRasterPcm, NtscStatic, NtscStaticStartup, NtscStaticSpc, NtscStaticSpcArcade, NtscStaticFifa, NtscStaticWai, NtscStaticMadden, NtscStaticMystery, NtscStaticMode7Flight, NtscStaticMode7Stadium, NtscStaticMode7Turrican, NtscStaticMadden96Field, NtscStaticF1Roc, NtscStaticSa1, NtscStaticSa1Parallel, NtscStaticSa1Pga, NtscRasterReuse, NtscPacked };
+ 
+ SnesProfile snesProfile(const std::filesystem::path &rom, const std::vector<char> &cartridge,
+                         bool pal, std::string &identity) {
+@@ -141,6 +141,7 @@
+     const auto staticMysteryEntry = staticEntry + " mystery";
+     const auto staticMode7FlightEntry = staticEntry + " mode7-flight";
+     const auto staticMode7StadiumEntry = staticEntry + " mode7-stadium";
++    const auto staticMode7TurricanEntry = staticEntry + " mode7-turrican";
+     const auto staticMadden96FieldEntry = staticEntry + " madden96-field";
+     const auto staticF1RocEntry = staticEntry + " f1roc";
+     const auto staticSa1Entry = staticEntry + " sa1";
+@@ -186,6 +187,7 @@
+         if (!pal && line == staticMysteryEntry) return SnesProfile::NtscStaticMystery;
+         if (!pal && line == staticMode7FlightEntry) return SnesProfile::NtscStaticMode7Flight;
+         if (!pal && line == staticMode7StadiumEntry) return SnesProfile::NtscStaticMode7Stadium;
++        if (!pal && line == staticMode7TurricanEntry) return SnesProfile::NtscStaticMode7Turrican;
+         if (!pal && line == staticMadden96FieldEntry) return SnesProfile::NtscStaticMadden96Field;
+         if (!pal && line == staticF1RocEntry) return SnesProfile::NtscStaticF1Roc;
+         if (!pal && line == staticSa1Entry) return SnesProfile::NtscStaticSa1;
+@@ -699,6 +701,7 @@
+         if (ntscProfile != SnesProfile::NtscStaticF1Roc &&
+             ntscProfile != SnesProfile::NtscStaticMode7Flight &&
+             ntscProfile != SnesProfile::NtscStaticMode7Stadium &&
++            ntscProfile != SnesProfile::NtscStaticMode7Turrican &&
+             ntscProfile != SnesProfile::NtscStaticMadden96Field &&
+             ntscProfile != SnesProfile::NtscRasterPeace) {
+             const char *baseName = "magicbox-game-snes-base";
+@@ -717,6 +720,7 @@
+         const bool staticMysteryProfile = ntscProfile == SnesProfile::NtscStaticMystery;
+         const bool staticMode7FlightProfile = ntscProfile == SnesProfile::NtscStaticMode7Flight;
+         const bool staticMode7StadiumProfile = ntscProfile == SnesProfile::NtscStaticMode7Stadium;
++        const bool staticMode7TurricanProfile = ntscProfile == SnesProfile::NtscStaticMode7Turrican;
+         const bool staticMadden96FieldProfile = ntscProfile == SnesProfile::NtscStaticMadden96Field;
+         const bool staticF1RocProfile = ntscProfile == SnesProfile::NtscStaticF1Roc;
+         const bool staticSa1Profile = ntscProfile == SnesProfile::NtscStaticSa1;
+@@ -728,7 +732,7 @@
+                                       !normalSnes && ntscProfile == SnesProfile::NtscStaticSa1Pga;
+         const bool staticProfile = staticPgaProfile || (normalSnes && staticPalBounded) ||
+                                    (normalSnes && (startupProfile || timedSpcProfile || arcadeSpcProfile || staticFifaProfile ||
+-                                                   staticWaiProfile || staticMaddenProfile || staticMysteryProfile || staticF1RocProfile || staticMadden96FieldProfile || staticMode7FlightProfile || staticMode7StadiumProfile || staticSa1Profile || staticSa1Parallel ||
++                                                   staticWaiProfile || staticMaddenProfile || staticMysteryProfile || staticF1RocProfile || staticMadden96FieldProfile || staticMode7FlightProfile || staticMode7StadiumProfile || staticMode7TurricanProfile || staticSa1Profile || staticSa1Parallel ||
+                                                    ntscProfile == SnesProfile::NtscStatic));
+ #ifdef MAGICBOX_STATIC_SNES
+         const bool embeddedCore = staticProfile;
+@@ -756,6 +760,8 @@
+                 runnerName = "magicbox-game-snes-static-mode7-flight";
+             else if (staticMode7StadiumProfile)
+                 runnerName = "magicbox-game-snes-static-mode7-stadium";
++            else if (staticMode7TurricanProfile)
++                runnerName = "magicbox-game-snes-static-mode7-turrican";
+             else if (staticMadden96FieldProfile)
+                 runnerName = "magicbox-game-snes-static-madden96-field";
+             else if (staticF1RocProfile)
+@@ -769,7 +775,7 @@
+             const auto runner = requestedCore.parent_path() / runnerName;
+             execv(runner.c_str(), argv);
+             if (startupProfile || timedSpcProfile || arcadeSpcProfile || staticPalBounded || staticSa1Profile ||
+-                staticSa1Parallel || staticPgaProfile || staticFifaProfile || staticWaiProfile || staticMaddenProfile || staticMysteryProfile || staticF1RocProfile || staticMadden96FieldProfile || staticMode7FlightProfile || staticMode7StadiumProfile) {
++                staticSa1Parallel || staticPgaProfile || staticFifaProfile || staticWaiProfile || staticMaddenProfile || staticMysteryProfile || staticF1RocProfile || staticMadden96FieldProfile || staticMode7FlightProfile || staticMode7StadiumProfile || staticMode7TurricanProfile) {
+                 const auto hddRunner = content.parent_path().parent_path().parent_path() /
+                     ".snes-runtime" / runnerName;
+                 execv(hddRunner.c_str(), argv);

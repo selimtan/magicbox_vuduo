@@ -15,7 +15,7 @@ class eMagicBoxGame : public eWidget, public sigc::trackable {
 public:
     explicit eMagicBoxGame(eWidget *parent);
     ~eMagicBoxGame();
-    void start(const std::string &core, const std::string &rom, const std::string &save);
+    void start(const std::string &core, const std::string &rom, const std::string &save, bool scanlines);
     void stop();
     bool active() const { return m_pid > 0 || m_displayOwned; }
     bool key(int code, int flags);

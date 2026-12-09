@@ -1,0 +1,108 @@
+--- a/source/cpuops.c
++++ b/source/cpuops.c
+@@ -4367,6 +4367,59 @@
+    } while (++steps < 8 && CPU.PC == start && mbDraculaCanContinue());
+ }
+ 
++uint64_t mbTorideRamBatches, mbTorideCountdownSteps;
++
++static INLINE bool mbTorideCanContinue(void)
++{
++   if (CPU.Cycles >= CPU.NextEvent || !ICPU.CPUExecuting)
++      return false;
++#ifdef LAGFIX
++   if (finishedFrame)
++      return false;
++#endif
++   if (CPU.Flags && !(CPU.Flags == IRQ_PENDING_FLAG && CheckFlag(IRQ) && CPU.IRQCycleCount == 1))
++      return false;
++   APU_EXECUTE();
++   return !CPU.Flags || (CPU.Flags == IRQ_PENDING_FLAG && CheckFlag(IRQ) && CPU.IRQCycleCount == 1);
++}
++
++static INLINE void mbTorideRamWait(uint8_t *start)
++{
++   const int32_t before = CPU.Cycles;
++   MB_DRACULA_OP(OpCDM1);
++   if (!mbTorideCanContinue()) return;
++   MB_DRACULA_OP(OpF0);
++
++   const int32_t elapsed = CPU.Cycles - before;
++   if (CPU.PC != start || elapsed <= 0 || !mbTorideCanContinue())
++      return;
++   unsigned repetitions = (CPU.NextEvent - CPU.Cycles - 1) / elapsed;
++   if (Settings.Shutdown && CPU.WaitAddress == start)
++   {
++      if (!(CPU.Flags & IRQ_PENDING_FLAG)) return;
++      repetitions -= repetitions % 3;
++   }
++   CPU.Cycles += repetitions * elapsed;
++   mbTorideRamBatches += repetitions;
++}
++
++static INLINE void mbTorideCountdown(uint8_t *start)
++{
++   const int32_t before = CPU.Cycles;
++   MB_DRACULA_OP(Op3AM1);
++   if (!mbTorideCanContinue()) return;
++   MB_DRACULA_OP(OpD0);
++
++   const int32_t elapsed = CPU.Cycles - before;
++   if (CPU.PC != start || CPU.WaitAddress == start || elapsed <= 0 || !mbTorideCanContinue())
++      return;
++   const unsigned repetitions = MIN((CPU.NextEvent - CPU.Cycles - 1) / elapsed, ICPU.Registers.A.B.l - 1);
++   CPU.Cycles += repetitions * elapsed;
++   ICPU.Registers.A.B.l -= repetitions;
++   SetZN8(ICPU.Registers.A.B.l);
++   mbTorideCountdownSteps += repetitions;
++}
++
+ #undef MB_DRACULA_OP
+ 
+ #include "cpuexec.c"
+--- a/source/cpuexec.c
++++ b/source/cpuexec.c
+@@ -324,6 +324,14 @@
+       {0xe25, {0xcd, 0x40, 0x21, 0xd0, 0xfb}, PollCompareNotEqual},
+       {0xb03, {0xcd, 0x40, 0x21, 0xd0, 0xfb}, PollCompareNotEqual},
+    };
++   static const uint8_t torideWaitCode[] = {0xcd,0x3f,2,0xf0,0xfb,0x28,0x6b};
++   static const uint8_t torideCountCode[] = {0x3a,0xd0,0xfd,0xaf,0xff,7,0};
++   uint8_t *const torideWait = Memory.ROM + 0xe9;
++   uint8_t *const torideCount = Memory.ROM + 0x1f9;
++   const bool toride = !Settings.PAL && Memory.CalculatedSize == 0x100000 &&
++      !memcmp(Memory.ROM + 0x7fc0, "TORIDE", 6) &&
++      !memcmp(torideWait, torideWaitCode, sizeof(torideWaitCode)) &&
++      !memcmp(torideCount, torideCountCode, sizeof(torideCountCode));
+    struct { uint8_t *start; enum MBPollingOperation op; } active[3];
+    unsigned active_count = 0;
+    unsigned index;
+@@ -387,6 +395,11 @@
+ 
+          if (dracula && ICPU.S9xOpcodes == S9xOpcodesM0X0 && CPU.PC == idle)
+             mbDraculaIdle();
++         else if (toride && ICPU.S9xOpcodes == S9xOpcodesM1X0 && CPU.PC == torideWait &&
++                  Memory.Map[(ICPU.ShiftedDB + 0x23f) >> MEMMAP_SHIFT] == Memory.RAM)
++            mbTorideRamWait(torideWait);
++         else if (toride && ICPU.S9xOpcodes == S9xOpcodesM1X0 && CPU.PC == torideCount)
++            mbTorideCountdown(torideCount);
+          else if (dracula && ICPU.S9xOpcodes == S9xOpcodesM0X0 && CPU.PC == countdown)
+             mbDraculaCountdown(countdown);
+          else
+--- a/libretro.c
++++ b/libretro.c
+@@ -473,10 +473,14 @@
+ extern unsigned mbDraculaDispatches;
+ extern unsigned mbArcadePollDispatches;
+ 
++extern uint64_t mbTorideRamBatches, mbTorideCountdownSteps;
++
+ void retro_deinit(void)
+ {
+    fprintf(stderr, "SNES_DRACULA_DISPATCHES %u\n", mbDraculaDispatches);
+    fprintf(stderr, "SNES_ARCADE_POLL_DISPATCHES %u\n", mbArcadePollDispatches);
++   fprintf(stderr, "SNES_TORIDE_WAITS %llu %llu\n", (unsigned long long)mbTorideRamBatches,
++           (unsigned long long)mbTorideCountdownSteps);
+    mbFinishRaster();
+    mbReportFixedPalette();
+    if (Settings.SPC7110)

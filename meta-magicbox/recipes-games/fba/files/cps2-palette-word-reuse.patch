@@ -1,0 +1,61 @@
+--- a/src/burn/drv/capcom/cps_pal.c
++++ b/src/burn/drv/capcom/cps_pal.c
+@@ -7,9 +7,21 @@
+ INT32 nCpsPalCtrlReg;
+ INT32 bCpsUpdatePalEveryFrame = 0;		// Some of the hacks need this as they don't write to CpsReg 0x0a
+ 
++/* Palette RAM frequently requests a refresh while preserving its words.
++ * Track the converted page at its actual destination. */
++static UINT16 mbPaletteWords[0xc00];
++static UINT32 *mbPaletteTarget;
++static unsigned mbPalettePages;
++static int mbPaletteReuse;
++
+ INT32 CpsPalInit()
+ {
+ 	INT32 nLen = 0;
++
++	const char *driver = BurnDrvGetTextA(DRV_NAME);
++	mbPaletteReuse = driver && (!strcmp(driver, "xmvsf") || !strcmp(driver, "sfa2"));
++	mbPalettePages = 0;
++	mbPaletteTarget = NULL;
+ 
+ 	nLen = 0xc00 * sizeof(UINT32);
+ 	CpsPal = (UINT32*)BurnMalloc(nLen);
+@@ -31,22 +43,33 @@
+    INT32 nPage;
+ 	INT32 nCtrl = CpsReg[nCpsPalCtrlReg];
+ 	UINT16 *PaletteRAM = (UINT16*)pNewPal;
++	if (mbPaletteReuse && (mbPaletteTarget != CpsPal)) {
++		mbPaletteTarget = CpsPal;
++		mbPalettePages = 0;
++	}
++
+ 	
+ 	for (nPage = 0; nPage < 6; nPage++)
+    {
+ 		if (BIT(nCtrl, nPage))
+       {
+          INT32 Offset;
++			const unsigned pageMask = 1u << nPage;
++			const int reuse = mbPaletteReuse && (mbPalettePages & pageMask);
++			UINT16 *words = mbPaletteWords + nPage * 0x200;
+ 			for (Offset = 0; Offset < 0x200; ++Offset)
+          {
+-				INT32 Palette = BURN_ENDIAN_SWAP_INT16(*(PaletteRAM++));
++				const UINT16 raw = *(PaletteRAM++);
++				if (reuse && words[Offset] == raw) continue;
++				if (mbPaletteReuse) words[Offset] = raw;
++				INT32 Palette = BURN_ENDIAN_SWAP_INT16(raw);
+ 				INT32 Bright = 0x0f + ((Palette >> 12) << 1);
+ 				INT32 r = ((Palette >> 8) & 0x0f) * 0x11 * Bright / 0x2d;
+ 				INT32 g = ((Palette >> 4) & 0x0f) * 0x11 * Bright / 0x2d;
+-				INT32 b = ((Palette >> 0) & 0x0f) * 0x11 * Bright / 0x2d;
+-				
++				INT32 b = (Palette & 0x0f) * 0x11 * Bright / 0x2d;
+ 				CpsPal[(0x200 * nPage) + (Offset ^ 15)] = BurnHighCol(r, g, b, 0);
+ 			}
++			if (mbPaletteReuse) mbPalettePages |= pageMask;
+ 		}
+ 	}
+ 

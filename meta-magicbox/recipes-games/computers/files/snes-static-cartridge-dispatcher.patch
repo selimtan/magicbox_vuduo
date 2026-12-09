@@ -1,0 +1,43 @@
+--- a/frontend.cpp
++++ b/frontend.cpp
+@@ -112,7 +112,7 @@
+     return (primary.parent_path() / "snes2010_libretro.so").string();
+ }
+ 
+-enum class SnesProfile { None, PalStandard, PalDeep, PalDeepPcm, PalRefill, PalRefillPgo, PalRaster51, PalRaster52, PalRasterStartup, RasterSpc, NtscRasterSpcReserve, NtscRasterPeace, NtscDeep, NtscPgo, NtscRefill, NtscRefillPcm, NtscRefillClock, NtscRefillClock16, NtscRaster, NtscRasterStartup, NtscRasterReserve, NtscRasterFrames, NtscRasterPcm, NtscStatic, NtscStaticStartup, NtscStaticSpc, NtscStaticSpcArcade, NtscStaticFifa, NtscStaticWai, NtscStaticMadden, NtscStaticMystery, NtscStaticMode7Flight, NtscStaticMode7Stadium, NtscStaticMode7Turrican, NtscStaticMadden96Field, NtscStaticF1Roc, NtscStaticSa1, NtscStaticSa1Parallel, NtscStaticSa1Pga, NtscRasterReuse, NtscPacked };
++enum class SnesProfile { None, PalStandard, PalDeep, PalDeepPcm, PalRefill, PalRefillPgo, PalRaster51, PalRaster52, PalRasterStartup, RasterSpc, NtscRasterSpcReserve, NtscRasterPeace, NtscDeep, NtscPgo, NtscRefill, NtscRefillPcm, NtscRefillClock, NtscRefillClock16, NtscRaster, NtscRasterStartup, NtscRasterReserve, NtscRasterFrames, NtscRasterPcm, NtscStatic, NtscStaticStartup, NtscStaticSpc, NtscStaticSpcArcade, NtscStaticFifa, NtscStaticWai, NtscStaticMadden, NtscStaticMystery, NtscStaticMode7Flight, NtscStaticMode7Stadium, NtscStaticMode7Turrican, NtscStaticCartridge, NtscStaticMadden96Field, NtscStaticF1Roc, NtscStaticSa1, NtscStaticSa1Parallel, NtscStaticSa1Pga, NtscRasterReuse, NtscPacked };
+ 
+ SnesProfile snesProfile(const std::filesystem::path &rom, const std::vector<char> &cartridge,
+                         bool pal, std::string &identity) {
+@@ -142,6 +142,7 @@
+     const auto staticMode7FlightEntry = staticEntry + " mode7-flight";
+     const auto staticMode7StadiumEntry = staticEntry + " mode7-stadium";
+     const auto staticMode7TurricanEntry = staticEntry + " mode7-turrican";
++    const auto staticCartridgeEntry = staticEntry + " cartridge";
+     const auto staticMadden96FieldEntry = staticEntry + " madden96-field";
+     const auto staticF1RocEntry = staticEntry + " f1roc";
+     const auto staticSa1Entry = staticEntry + " sa1";
+@@ -188,6 +189,7 @@
+         if (!pal && line == staticMode7FlightEntry) return SnesProfile::NtscStaticMode7Flight;
+         if (!pal && line == staticMode7StadiumEntry) return SnesProfile::NtscStaticMode7Stadium;
+         if (!pal && line == staticMode7TurricanEntry) return SnesProfile::NtscStaticMode7Turrican;
++        if (!pal && line == staticCartridgeEntry) return SnesProfile::NtscStaticCartridge;
+         if (!pal && line == staticMadden96FieldEntry) return SnesProfile::NtscStaticMadden96Field;
+         if (!pal && line == staticF1RocEntry) return SnesProfile::NtscStaticF1Roc;
+         if (!pal && line == staticSa1Entry) return SnesProfile::NtscStaticSa1;
+@@ -698,6 +700,15 @@
+         const bool normalSnes = requestedCore.filename() == "snes_libretro.so" &&
+                                 normalCore == requestedCore.string();
+ 
++#ifndef MAGICBOX_STATIC_SNES
++        if (normalSnes && ntscProfile == SnesProfile::NtscStaticCartridge) {
++            const auto name = "magicbox-game-snes-cartridge-" + cartridgeIdentity;
++            const auto installed = requestedCore.parent_path() / name;
++            execv(installed.c_str(), argv);
++            const auto live = content.parent_path().parent_path().parent_path() / ".snes-runtime" / name;
++            execv(live.c_str(), argv);
++        }
++#endif
+         if (ntscProfile != SnesProfile::NtscStaticF1Roc &&
+             ntscProfile != SnesProfile::NtscStaticMode7Flight &&
+             ntscProfile != SnesProfile::NtscStaticMode7Stadium &&

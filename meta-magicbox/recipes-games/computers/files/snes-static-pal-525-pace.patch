@@ -1,0 +1,7 @@
+--- a/frontend.cpp
++++ b/frontend.cpp
+@@ -876,3 +876,3 @@
+         const bool fasterPal = refillPal;
+-        const double playbackFps = adjustedPal ? (fasterPal ? 52.0 : 51.0) : av.timing.fps;
++        const double playbackFps = adjustedPal ? (fasterPal ? 52.5 : 51.0) : av.timing.fps;
+         if (fasterPal) fprintf(stderr, "SNES_RASTER_PACE %.3f\n", playbackFps);

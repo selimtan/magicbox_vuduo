@@ -1,0 +1,24 @@
+{
+  "compiler": "GCC 10.3.0",
+  "target": "mipsel-oe-linux MIPS32/o32 hard-float",
+  "upstream_revision": "49c7d1bf88fb75ed13da598d835ebf90e3e4f116",
+  "profile_file": "amiga-famec.gcda",
+  "profile_sha256": "85bcdd28c9efd779fb31e9831c28547444f756fc237c1b7aa46c107516345c0a",
+  "source_files": {
+    "src/m68k/fame/famec.cpp": "4a81d2573fc1562f305d18aebb772b9256938f39d6f0a97825558f2816fa12ef",
+    "src/m68k/fame/famec_opcodes.h": "690e372ea855d9d6bf93363535e3d2a5806df3900a1d66b14ed8300d5dfc8de5"
+  },
+  "training_scope": "Silkworm cold initial screen; 500 deterministic sound-enabled gameplay frames; full RGB565 pixels and PCM equal to the unoptimized reference. No ROM or firmware bytes are included in the profile.",
+  "batman_returns": {
+    "profile_file": "amiga-batman-famec.gcda",
+    "profile_sha256": "0011aa3bb73fa3732fac555643f3ef7851cc41280670c1f1fae8e12efa96fda9",
+    "chipset_profiles": {
+      "amiga-batman-audio.gcda": "4a426e94a025198390300ffe9c260aee549f87aab22719a1ae4d5d5aec769181",
+      "amiga-batman-blitter.gcda": "f3a06ba91c687b64dd8b4f265a2947d0314e9bd633270ebc4fb9d47286fc9c44",
+      "amiga-batman-custom.gcda": "d33b2d59f7584e58a6cbe01b9f0c8016a580d1f4625ed27bf8746d52d42b5c0e",
+      "amiga-batman-drawing.gcda": "0c9c233ada83ea3048267d09dde7608e4442b8f09c0a1fd1860ed824eeeb6a44"
+    },
+    "training_scope": "4,600 deterministic frames from the title screen into the first level. The per-frame RGB565 and PCM checksums matched the base A500 archive across the same input replay."
+  },
+  "retraining_required": "Compiler version or CPU source/control-flow changes. The recipe treats missing or mismatched coverage data as a build error."
+}

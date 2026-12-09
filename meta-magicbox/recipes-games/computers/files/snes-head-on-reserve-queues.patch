@@ -1,0 +1,11 @@
+--- a/magicbox_async_display.h
++++ b/magicbox_async_display.h
+@@ -52,7 +52,7 @@
+ #ifdef MB_ASYNC_RGB565_TRANSFER
+  static constexpr unsigned DeepPrefill=8, DeepPacedCapacity=10;
+  static constexpr unsigned RefillPrefill=12, RefillPacedCapacity=14;
+- static constexpr unsigned StartupPrefill=36, StartupCapacity=38,
++ static constexpr unsigned StartupPrefill=48, StartupCapacity=50,
+                            StartupFrames=720;
+  Slot slots[StartupCapacity];
+ #else

@@ -1,0 +1,12 @@
+{
+  "compiler": "mipsel-oe-linux-gcc 10.3.0",
+  "source_revision": "0ce31536bef3162fe7e69ff5f555334ec4913cef",
+  "training_frames": 2250,
+  "training": "Three runs, each 750 initialization frames followed by 750 active frames; exact MIPS binary under QEMU user-mode. No ROM or BIOS bytes included.",
+  "profiles": {
+    "c68k": "399e2fcca7b5f2b12fdfa02dbf103aeaf20e381b0bc47df9ba9510eabb09f10b",
+    "cz80": "a64330578eef7c798edff33975c1dd9b15ced891fe6f4feef1ae32f870285a79"
+  },
+  "patch_sha256": "9245db0467d1e4edacc2d4932247a77918d865c76c1a82130ff097c065326c9d",
+  "retraining_required": "Compiler or CPU source/control-flow changes; strict profile errors are mandatory."
+}

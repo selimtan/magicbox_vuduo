@@ -1,0 +1,622 @@
+--- a/src/burn/drv/neogeo/neo_run.cpp
++++ b/src/burn/drv/neogeo/neo_run.cpp
+@@ -2182,6 +2182,10 @@
+          auto &cell = *reinterpret_cast<UINT16 *>(NeoGraphicsRAMBank + NeoGraphicsRAMPointer);
+          const bool warm = mappedSpriteBytes[nNeoActiveSlot] && NeoGraphicsRAMBank == NeoGraphicsRAM &&
+                            NeoGraphicsRAMPointer < 0x17d * 128 && cell != wordValue;
++         if (MBNeo::rasterRecording && cell != wordValue) {
++            const unsigned offset = NeoGraphicsRAMPointer + (NeoGraphicsRAMBank == NeoGraphicsRAM ? 0 : 0x10000);
++            MBNeo::recordRasterGraphics(offset, wordValue);
++         }
+          cell = wordValue;
+          if (warm)
+             neoWarmTile(NeoGraphicsRAMPointer);
+@@ -3728,6 +3732,7 @@
+ 
+ INT32 NeoInit()
+ {
++
+     MBSvcWaitSelect(BurnDrvGetTextA(DRV_NAME));
+ 	if (recursing) {
+ 		if (LoadRoms()) {
+@@ -4430,6 +4435,7 @@
+ 	nIRQAcknowledge &= ~4;
+ 	SekSetIRQLine(nVBLankIRQ, SEK_IRQSTATUS_ACK);
+ 
++
+ 	// set IRQ scanline at line 248
+ 	if (nIRQControl & 0x40)
+    {
+--- a/src/burn/drv/neogeo/neo_sprite.cpp
++++ b/src/burn/drv/neogeo/neo_sprite.cpp
+@@ -64,6 +64,7 @@
+ static inline uint8_t *neoTilePixels(size_t offset) {
+     return useCompressedTiles ? magicboxNeoCompressedTile(NeoSpriteROMActive,offset) : NeoSpriteROMActive + offset;
+ }
++static bool neoSingleRasterRow;
+ #include "neo_sprite_func.h"
+ 
+ static const UINT8 *linearZoomROM;
+@@ -136,6 +137,8 @@
+     }
+ }
+ 
++#include "neo-raster-index.h"
++
+ static int drawMapped()
+ {
+ 	if (nLastBPP != nBurnBpp )
+@@ -152,6 +155,8 @@
+ 	if (view.fastColumns) inspectLinearZoom();
+ 	nNeoSpriteFrame04 = nNeoSpriteFrame & 3;
+ 	nNeoSpriteFrame08 = nNeoSpriteFrame & 7;
++    neoSingleRasterRow = rasterIndexEnabled && nBurnBpp == 2 && nSliceEnd == nSliceStart+1 &&
++                         nSliceStart >= FirstLine && nSliceEnd <= LastLine;
+ 	
+ 	// ssrpg hack! - NeoCD/SDL
+ 	INT32 nStart = 0;
+@@ -166,6 +171,8 @@
+ 			if (nStart == 3) nStart = 0;
+ 		}
+ 	}
++
++    if (drawRasterGeometry()) return 0;
+ 
+ 	for (INT32 nBank = 0; nBank < 0x17D; nBank++) {
+ 		INT32 zBank = (nBank + nStart) % 0x17d;
+--- a/src/burn/drv/neogeo/neo_sprite_render.h
++++ b/src/burn/drv/neogeo/neo_sprite_render.h
+@@ -493,7 +493,12 @@
+ 	UINT8* pZoomValue = NeoZoomROM + (nBankYZoom << 8);
+ 
+ 	INT32 nLinesTotal = (nBankSize >= 0x20) ? 0x01FF : ((nBankSize << 4) - 1);
+-	INT32 nLinesDone  = 0;
++#if BPP == 16
++    const bool directRow = neoSingleRasterRow;
++    INT32 nLinesDone = directRow ? (nSliceStart - nBankYPos) & 511 : 0;
++#else
++    INT32 nLinesDone = 0;
++#endif
+ 
+ 	while (nLinesDone <= nLinesTotal) {
+ 		nLine = (nBankYPos + nLinesDone) & 0x01FF;
+@@ -675,6 +680,10 @@
+ 
+ 				nThisLine++;
+ 			}
++#if BPP == 16
++            if (directRow)
++                return;
++#endif
+ 		}
+ 	}
+ }
+--- a/src/burn/drv/neogeo/neo_palette.cpp
++++ b/src/burn/drv/neogeo/neo_palette.cpp
+@@ -1,4 +1,5 @@
+ #include "neogeo.h"
++#include "mb-neo-deferred.h"
+ // Neo Geo -- palette functions
+ 
+ UINT8* NeoPalSrc[2];		// Pointer to input palettes
+@@ -71,6 +72,8 @@
+ 			}
+ 		}
+ 
++		if (MBNeo::rasterRecording)
++            MBNeo::replaceRasterPalette();
+ 		NeoRecalcPalette = 0;
+ 
+ 	}
+@@ -80,7 +83,10 @@
+ 
+ void NeoSetPalette(void)
+ {
++	const bool changed = NeoPalette != NeoPaletteData[nNeoPaletteBank];
+ 	NeoPalette = NeoPaletteData[nNeoPaletteBank];
++    if (changed && MBNeo::rasterRecording)
++        MBNeo::replaceRasterPalette();
+ }
+ 
+ // Update the PC copy of the palette on writes to the palette memory
+@@ -93,7 +99,10 @@
+ 
+ 	if (*((UINT8*)(NeoPaletteCopy[nNeoPaletteBank] + nAddress)) != byteValue) {
+ 		*((UINT8*)(NeoPaletteCopy[nNeoPaletteBank] + nAddress)) = byteValue;
+-		NeoPaletteData[nNeoPaletteBank][nAddress >> 1] = CalcCol(*(UINT16*)(NeoPalSrc[nNeoPaletteBank] + (nAddress & ~0x01)));
++		const auto color = CalcCol(*(UINT16*)(NeoPalSrc[nNeoPaletteBank] + (nAddress & ~0x01)));
++		NeoPaletteData[nNeoPaletteBank][nAddress >> 1] = color;
++        if (MBNeo::rasterRecording)
++            MBNeo::recordRasterPalette(nAddress >> 1, color);
+ 	}
+ }
+ 
+@@ -106,6 +115,9 @@
+ 
+ 	if (NeoPaletteCopy[nNeoPaletteBank][nAddress] != BURN_ENDIAN_SWAP_INT16(wordValue)) {
+ 		NeoPaletteCopy[nNeoPaletteBank][nAddress] = BURN_ENDIAN_SWAP_INT16(wordValue);
+-		NeoPaletteData[nNeoPaletteBank][nAddress] = CalcCol(wordValue);
++		const auto color = CalcCol(wordValue);
++		NeoPaletteData[nNeoPaletteBank][nAddress] = color;
++        if (MBNeo::rasterRecording)
++            MBNeo::recordRasterPalette(nAddress, color);
+ 	}
+ }
+--- a/src/burn/drv/neogeo/mb-neo-deferred.cpp
++++ b/src/burn/drv/neogeo/mb-neo-deferred.cpp
+@@ -16,7 +16,9 @@
+ extern "C" void magicboxNeoPinRenderer();
+ 
+ namespace MBNeo {
++bool rasterRecording;
+ namespace {
++#include "neo-raster-timeline.h"
+     constexpr unsigned QueueSize=2;
+     struct Raster {
+         uint8_t graphics[0x10b00];
+@@ -31,6 +33,7 @@
+         DrawView draw;
+         unsigned width{},height{},sequence{};
+         std::unique_ptr<Raster> raster;
++        std::unique_ptr<RasterTimeline> timeline;
+         bool deferred{}, finalSprites{};
+     };
+     class Pipeline {
+@@ -39,7 +42,8 @@
+         Frame *producer{};
+         Present video;
+         PresentOwned transfer;
+-        bool closed{}, earlyRaster{};
++        bool closed{}, earlyRaster{}, useTimeline{};
++        unsigned timelineFrames{}, timelineSlices{}, timelineChanges{};
+         std::exception_ptr error;
+         std::mutex mutex;
+         std::condition_variable event;
+@@ -57,6 +61,8 @@
+                             return;
+                         slot=&slots[head];
+                     }
++                    if (slot->timeline)
++                        slot->timeline->draw();
+                     if (slot->raster && slot->raster->pending)
+                         drawSprites(slot->raster->view);
+                     if (slot->deferred) {
+@@ -86,7 +92,8 @@
+                 std::rethrow_exception(error);
+         }
+     public:
+-        Pipeline(Present emit, PresentOwned take, bool raster):video(emit),transfer(take),earlyRaster(raster),worker([this]{work();}) {}
++        Pipeline(Present emit, PresentOwned take, bool raster, bool timeline)
++            : video(emit), transfer(take), earlyRaster(raster), useTimeline(timeline), worker([this]{work();}) {}
+         ~Pipeline() {
+             {
+                 std::lock_guard<std::mutex> lock(mutex);
+@@ -101,7 +108,10 @@
+             check();
+             if (producer || !w || !h || w>512 || h>512)
+                 throw std::runtime_error("Neo Geo draw buffer sequence");
++            rasterRecording = false;
+             producer=&slots[tail];
++            if (producer->timeline)
++                producer->timeline->reset();
+             producer->width=w;
+             producer->height=h;
+             producer->sequence=sequence+1;
+@@ -112,8 +122,15 @@
+             return reinterpret_cast<uint8_t *>(producer->pixels.data());
+         }
+         bool captureRaster() {
+-            if (!earlyRaster || !producer || !NeoGraphicsRAM || !NeoPalette || nBurnBpp!=2)
++            if ((!earlyRaster && !useTimeline) || !producer || !NeoGraphicsRAM || !NeoPalette || nBurnBpp!=2)
+                 return false;
++            if (useTimeline) {
++                if (!producer->timeline)
++                    producer->timeline.reset(new RasterTimeline);
++                producer->timeline->capture();
++                rasterRecording = true;
++                return true;
++            }
+             if (!producer->raster)
+                 producer->raster.reset(new Raster);
+             // If a frame has several raster IRQs, paint the older state first.
+@@ -127,7 +144,22 @@
+             raster.pending = true;
+             return true;
+         }
++        void recordGraphics(unsigned offset, uint16_t value) {
++            producer->timeline->writeGraphics(offset, value);
++        }
++        void recordPalette(unsigned index, uint32_t color) {
++            producer->timeline->writePalette(index, color);
++        }
++        void replacePalette() {
++            producer->timeline->replacePalette(NeoPalette);
++        }
+         void flushRaster() {
++            rasterRecording = false;
++            if (producer && producer->timeline && !producer->timeline->slices.empty()) {
++                wait();
++                producer->timeline->draw();
++                producer->timeline->reset();
++            }
+             if (producer && producer->raster && producer->raster->pending) {
+                 // The sprite renderer has shared working state.
+                 wait();
+@@ -136,8 +168,10 @@
+             }
+         }
+         bool capture(bool sprites) {
+-            if (!producer || (!sprites && !(producer->raster && producer->raster->pending)) ||
+-                !NeoGraphicsRAM || !NeoPalette || nBurnBpp!=2)
++            rasterRecording = false;
++            const bool pending = producer && ((producer->raster && producer->raster->pending) ||
++                                               (producer->timeline && !producer->timeline->slices.empty()));
++            if (!producer || (!sprites && !pending) || !NeoGraphicsRAM || !NeoPalette || nBurnBpp!=2)
+                 return false;
+             auto &slot=*producer;
+             captureSprites(slot.draw);
+@@ -155,6 +189,16 @@
+             check();
+             if (!producer)
+                 throw std::runtime_error("Missing Neo Geo draw buffer");
++            rasterRecording = false;
++            if (useTimeline) {
++                if (producer->timeline) {
++                    timelineSlices += producer->timeline->slices.size();
++                    timelineChanges += producer->timeline->changes.size();
++                }
++                if (++timelineFrames % 600 == 0)
++                    fprintf(stderr, "NEOGEO_RASTER_TIMELINE frames=%u slices=%u writes=%u\n",
++                            timelineFrames, timelineSlices, timelineChanges);
++            }
+             tail=(tail+1)%QueueSize;
+             ++queued;
+             sequence=producer->sequence;
+@@ -170,15 +214,20 @@
+     };
+     std::unique_ptr<Pipeline> engine;
+ }
+-void start(Present callback) { engine.reset(new Pipeline(callback,nullptr,false)); }
+-void startOwned(PresentOwned callback, bool earlyRaster) { engine.reset(new Pipeline(nullptr,callback,earlyRaster)); }
++void start(Present callback) { engine.reset(new Pipeline(callback,nullptr,false,false)); }
++void startOwned(PresentOwned callback, bool earlyRaster, bool timeline) {
++    engine.reset(new Pipeline(nullptr,callback,earlyRaster,timeline));
++}
+ uint8_t *begin(unsigned width,unsigned height) { return engine?engine->begin(width,height):nullptr; }
+ bool capture(bool sprites) { return engine&&engine->capture(sprites); }
+ bool captureRaster() { return engine&&engine->captureRaster(); }
++void recordRasterGraphics(unsigned offset, uint16_t value) { engine->recordGraphics(offset,value); }
++void recordRasterPalette(unsigned index, uint32_t color) { engine->recordPalette(index,color); }
++void replaceRasterPalette() { engine->replacePalette(); }
+ void flushRaster() { if (engine) engine->flushRaster(); }
+ void submit() { engine->submit(); }
+ void wait() { if (engine) engine->wait(); }
+-void stop() noexcept { engine.reset(); }
++void stop() noexcept { rasterRecording = false; engine.reset(); }
+ unsigned published() { return engine?engine->published():0; }
+ bool active() { return bool(engine); }
+ }
+--- a/src/burn/drv/neogeo/mb-neo-deferred.h
++++ b/src/burn/drv/neogeo/mb-neo-deferred.h
+@@ -16,6 +16,8 @@
+     int textBankAddress[40]{}, textBankShift[40]{};
+ };
+ 
++void beginRasterGeometry(bool);
++void rasterGeometryChanged(unsigned);
+ void captureSprites(DrawView &);
+ void captureText(DrawView &);
+ int drawSprites(DrawView &);
+@@ -24,10 +26,14 @@
+ using Present = void (*)(const void *,unsigned,unsigned,size_t,unsigned);
+ void start(Present);
+ using PresentOwned = void (*)(std::vector<uint16_t> &, unsigned, unsigned, unsigned);
+-void startOwned(PresentOwned, bool earlyRaster = false);
++void startOwned(PresentOwned, bool earlyRaster = false, bool timeline = false);
+ uint8_t *begin(unsigned width,unsigned height);
+ bool capture(bool sprites = true);
+ bool captureRaster();
++extern bool rasterRecording;
++void recordRasterGraphics(unsigned offset, uint16_t value);
++void recordRasterPalette(unsigned index, uint32_t color);
++void replaceRasterPalette();
+ void flushRaster();
+ void submit();
+ void wait();
+--- /dev/null
++++ b/src/burn/drv/neogeo/neo-raster-index.h
+@@ -0,0 +1,210 @@
++#define MB_NEO_VERTICAL_BOUNDS 1
++#pragma once
++
++#include <algorithm>
++
++namespace {
++
++constexpr unsigned BankCount = 0x17d;
++constexpr unsigned BankWords = (BankCount + 31) / 32;
++#ifdef MB_NEO_VERTICAL_BOUNDS
++constexpr unsigned BandHeight = 8;
++#else
++constexpr unsigned BandHeight = 16;
++#endif
++constexpr int FirstLine = 16;
++constexpr int LastLine = 240;
++constexpr unsigned BandCount = (LastLine - FirstLine) / BandHeight;
++constexpr unsigned AllBands = (1u << BandCount) - 1;
++constexpr unsigned FullHeight = 1u << BandCount;
++
++struct IndexedBank {
++    int x, y, xZoom, yZoom, tiles;
++    unsigned bands;
++
++    bool samePosition(const IndexedBank &other) const {
++        return x == other.x && y == other.y && xZoom == other.xZoom &&
++               yZoom == other.yZoom && tiles == other.tiles;
++    }
++};
++
++struct RasterIndex {
++    IndexedBank banks[BankCount]{};
++    uint32_t visible[BandCount + 1][BankWords]{};
++    const uint8_t *graphics{};
++    int width{}, sourceZoom{};
++    unsigned firstDirty{BankCount}, lastDirty{};
++    bool valid{};
++};
++
++RasterIndex rasterIndex;
++bool rasterIndexEnabled;
++unsigned indexedFrames, indexedDraws, indexedUpdates, indexedScanned, indexedPaints, indexedBandWrites;
++
++unsigned bandRange(int start, int end) {
++    start = std::max(start, FirstLine);
++    end = std::min(end, LastLine);
++    if (end <= start)
++        return 0;
++    const unsigned first = (start - FirstLine) / BandHeight;
++    const unsigned last = (end - 1 - FirstLine) / BandHeight;
++    return (2u << last) - (1u << first);
++}
++
++unsigned bankBands(const IndexedBank &bank, int width) {
++    if (!bank.tiles || bank.x < -bank.xZoom || bank.x >= width)
++        return 0;
++#if defined(MB_NEO_VERTICAL_BOUNDS) && defined(USE_SPEEDHACKS)
++    if (bank.yZoom != 255) {
++        const auto part = [&bank](int first, int end) {
++            if (end <= first)
++                return 0u;
++            return bandRange(bank.y + first, bank.y + end) |
++                   bandRange(bank.y + first - 512, bank.y + end - 512);
++        };
++        // Mirror the zoom clipping in the stock strip renderer. Oversized
++        // strips repeat within each 256-line half, with a gap at low zoom.
++        unsigned bands;
++        if (bank.tiles <= 16) {
++            bands = part(0, std::min(bank.tiles * 16, bank.yZoom + 1));
++        } else if (bank.tiles <= 32) {
++            bands = part(0, bank.yZoom + 1) | part(511 - bank.yZoom, bank.tiles * 16);
++        } else {
++            bands = part(0, std::min(256, 2 * (bank.yZoom + 1))) |
++                    part(std::max(256, 510 - 2 * bank.yZoom), 512);
++        }
++        return bands == AllBands ? FullHeight : bands;
++    }
++    if (bank.tiles >= 32)
++        return FullHeight;
++#else
++    if (bank.tiles >= 32)
++        return AllBands;
++#endif
++    const int length = bank.tiles * 16;
++    const auto bands = bandRange(bank.y, bank.y + length) | bandRange(bank.y - 512, bank.y - 512 + length);
++#ifdef MB_NEO_VERTICAL_BOUNDS
++    return bands == AllBands ? FullHeight : bands;
++#else
++    return bands;
++#endif
++}
++
++void updateRasterIndex(unsigned firstShape) {
++    auto &index = rasterIndex;
++    const bool rebuild = !index.valid || index.graphics != NeoGraphicsRAM || index.width != nNeoScreenWidth ||
++                         (index.sourceZoom != nBankXZoom && !(firstShape & 63));
++    if (!rebuild && index.firstDirty == BankCount)
++        return;
++    const auto *zoom = reinterpret_cast<const uint16_t *>(NeoGraphicsRAM + 0x10000);
++    const auto *shape = reinterpret_cast<const uint16_t *>(NeoGraphicsRAM + 0x10400);
++    const auto *xpos = reinterpret_cast<const uint16_t *>(NeoGraphicsRAM + 0x10800);
++    index.graphics = NeoGraphicsRAM;
++    index.width = nNeoScreenWidth;
++    index.sourceZoom = nBankXZoom;
++    index.valid = true;
++    const unsigned first = rebuild ? 0 : index.firstDirty;
++    IndexedBank bank = first ? index.banks[first - 1] : IndexedBank{0, 0, nBankXZoom, 0, 0, 0};
++    ++indexedUpdates;
++    for (unsigned i = first; i < BankCount; ++i) {
++        ++indexedScanned;
++        const unsigned flags = shape[i];
++        if (flags & 0x40) {
++            bank.x += bank.xZoom + 1;
++        } else {
++            bank.x = (xpos[i] >> 7) - (index.width == 304 ? 8 : 0);
++            bank.y = (512 - (flags >> 7)) & 511;
++            bank.yZoom = zoom[i] & 255;
++            bank.tiles = flags & 63;
++        }
++        if (bank.tiles) {
++            bank.xZoom = (zoom[i] >> 8) & 15;
++            if (bank.x >= 480)
++                bank.x -= 512;
++        }
++        auto &previous = index.banks[i];
++        if (!rebuild && bank.samePosition(previous)) {
++            if (i >= index.lastDirty)
++                break;
++            continue;
++        }
++        bank.bands = bankBands(bank, index.width);
++        const uint32_t bit = 1u << (i % 32);
++        for (unsigned changed = previous.bands ^ bank.bands; changed; changed &= changed - 1) {
++            const unsigned band = __builtin_ctz(changed);
++            index.visible[band][i / 32] ^= bit;
++            ++indexedBandWrites;
++        }
++        previous = bank;
++    }
++    index.firstDirty = BankCount;
++    index.lastDirty = 0;
++}
++
++void useIndexedBank(unsigned id) {
++    const auto &bank = rasterIndex.banks[id];
++    nBankXPos = bank.x;
++    nBankYPos = bank.y;
++    nBankXZoom = bank.xZoom;
++    nBankYZoom = bank.yZoom;
++    nBankSize = bank.tiles;
++    pBank = reinterpret_cast<uint16_t *>(NeoGraphicsRAM + (id << 7));
++}
++
++bool drawRasterGeometry() {
++    if (!rasterIndexEnabled || view.boardId == 0x0085 || nBurnBpp != 2 || !NeoGraphicsRAM ||
++        nSliceStart < FirstLine || nSliceEnd > LastLine || nSliceEnd <= nSliceStart ||
++        nSliceEnd - nSliceStart > BandHeight)
++        return false;
++    const unsigned firstShape = reinterpret_cast<const uint16_t *>(NeoGraphicsRAM + 0x10400)[0];
++    if (firstShape & 0x40)
++        return false;
++    updateRasterIndex(firstShape);
++    ++indexedDraws;
++    const auto *first = rasterIndex.visible[(nSliceStart - FirstLine) / BandHeight];
++    const auto *last = rasterIndex.visible[(nSliceEnd - 1 - FirstLine) / BandHeight];
++    for (unsigned word = 0; word < BankWords; ++word) {
++        auto pending = first[word] | last[word];
++#ifdef MB_NEO_VERTICAL_BOUNDS
++        pending |= rasterIndex.visible[BandCount][word];
++#endif
++        while (pending) {
++            const unsigned id = word * 32 + __builtin_ctz(pending);
++            pending &= pending - 1;
++            const auto &bank = rasterIndex.banks[id];
++#ifndef MB_NEO_VERTICAL_BOUNDS
++            const int length = bank.tiles >= 32 ? 512 : bank.tiles * 16;
++            if (!((bank.y < nSliceEnd && bank.y + length > nSliceStart) ||
++                  (bank.y - 512 < nSliceEnd && bank.y - 512 + length > nSliceStart)))
++                continue;
++#endif
++            ++indexedPaints;
++            useIndexedBank(id);
++            const bool unclipped = bank.x >= 0 && bank.x < rasterIndex.width - bank.xZoom - 1;
++            if (unclipped && view.fastColumns && linearZoomVerified && bank.xZoom == 15 && bank.yZoom == 255)
++                drawLinearColumn();
++            else
++                RenderBank[bank.xZoom + (unclipped ? 0 : 16)]();
++        }
++    }
++    useIndexedBank(BankCount - 1);
++    return true;
++}
++
++}
++
++void MBNeo::beginRasterGeometry(bool enabled) {
++    rasterIndexEnabled = enabled;
++    rasterIndex.valid = false;
++    if (enabled && ++indexedFrames % 600 == 0)
++        fprintf(stderr, "NEOGEO_RASTER_GEOMETRY frames=%u draws=%u updates=%u scanned=%u paints=%u band_writes=%u\n",
++                indexedFrames, indexedDraws, indexedUpdates, indexedScanned, indexedPaints, indexedBandWrites);
++}
++
++void MBNeo::rasterGeometryChanged(unsigned offset) {
++    const unsigned id = (offset & 0x3ff) >> 1;
++    if (id < BankCount) {
++        rasterIndex.firstDirty = std::min(rasterIndex.firstDirty, id);
++        rasterIndex.lastDirty = std::max(rasterIndex.lastDirty, id);
++    }
++}
+--- /dev/null
++++ b/src/burn/drv/neogeo/neo-raster-timeline.h
+@@ -0,0 +1,81 @@
++#pragma once
++
++// Included beside Pipeline. Each slot owns its starting image and its ordered
++// writes until the drawing thread returns the slot to the emulator.
++struct RasterTimeline {
++    struct Slice {
++        DrawView view;
++        size_t writes;
++    };
++
++    static constexpr unsigned GraphicsBytes = 0x10b00;
++    static constexpr unsigned GraphicsWords = GraphicsBytes / 2;
++    static constexpr unsigned PaletteColors = 4096;
++    alignas(uint32_t) uint8_t graphics[GraphicsBytes];
++    uint32_t palette[PaletteColors];
++    std::vector<uint32_t> changes;
++    std::vector<Slice> slices;
++
++    RasterTimeline() {
++        changes.reserve(4096);
++        slices.reserve(224);
++    }
++
++    void reset() {
++        changes.clear();
++        slices.clear();
++    }
++
++    void capture() {
++        if (slices.empty()) {
++            memcpy(graphics, NeoGraphicsRAM, sizeof(graphics));
++            memcpy(palette, NeoPalette, sizeof(palette));
++        }
++        slices.emplace_back();
++        auto &slice = slices.back();
++        captureSprites(slice.view);
++        slice.view.graphics = graphics;
++        slice.view.palette = palette;
++        slice.writes = changes.size();
++    }
++
++    void writeGraphics(unsigned byteOffset, uint16_t value) {
++        if (byteOffset < GraphicsBytes)
++            changes.push_back((byteOffset >> 1) << 16 | value);
++    }
++
++    void writePalette(unsigned index, uint32_t value) {
++        // The timeline opens only for RGB565, where palette entries are
++        // converted to unsigned 16-bit colors before any sprite reads them.
++        changes.push_back((GraphicsWords + index) << 16 | uint16_t(value));
++    }
++
++    void replacePalette(const uint32_t *colors) {
++        for (unsigned index = 0; index < PaletteColors; ++index)
++            writePalette(index, colors[index]);
++    }
++
++    void draw() {
++        if (slices.empty())
++            return;
++        beginRasterGeometry(true);
++        size_t current = 0;
++        for (auto &slice : slices) {
++            for (; current < slice.writes; ++current) {
++                const uint32_t event = changes[current];
++                const unsigned index = event >> 16;
++                const auto value = static_cast<uint16_t>(event);
++                if (index < GraphicsWords) {
++                    const unsigned offset = index * 2;
++                    memcpy(graphics + offset, &value, sizeof(value));
++                    if (offset >= 0x10000)
++                        rasterGeometryChanged(offset - 0x10000);
++                } else {
++                    palette[index - GraphicsWords] = value;
++                }
++            }
++            drawSprites(slice.view);
++        }
++        beginRasterGeometry(false);
++    }
++};

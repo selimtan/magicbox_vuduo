@@ -16,6 +16,7 @@ import shutil
 import tarfile
 
 ARCHES=('all','mips32el','vuduo')
+IMAGE_ONLY_PACKAGES=frozenset({'magicbox-amiga-firmware'})
 
 
 def hashes(path):
@@ -159,6 +160,8 @@ def catalog_languages(path):
 
 def prepare(deploy,manifest_path,image_report_path,output):
     required=image_manifest(manifest_path)
+    image_only=sorted(row[0] for row in required if row[0] in IMAGE_ONLY_PACKAGES)
+    required={row for row in required if row[0] not in IMAGE_ONLY_PACKAGES}
     image=json.loads(Path(image_report_path).read_text())
     if image.get('machine')!='vuduo' or not re.fullmatch('[0-9a-f]{64}',image.get('sha256','')):
         raise ValueError('A verified original-Duo image report is required')
@@ -207,6 +210,7 @@ def prepare(deploy,manifest_path,image_report_path,output):
     result={'version':'2.0.0','family':'magicbox-2','machine':'vuduo','image_sha256':image['sha256'],
             'created_at':datetime.now(timezone.utc).isoformat(),'published':False,'receiver_boot_verified':False,
             'image_manifest_sha256':hashes(Path(manifest_path))['sha256'],'packages':packages,
+            'image_only_packages':image_only,
             'allowed_ui_languages':['en','tr'],'package_catalog_language_policy_checked':True}
     (output/'release.json').write_text(json.dumps(result,indent=2)+'\n')
     print(json.dumps({'prepared':str(output),'packages':len(packages),'published':False,'image_sha256':image['sha256']}))

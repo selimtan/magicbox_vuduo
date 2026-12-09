@@ -1,0 +1,68 @@
+--- a/src/burn/drv/capcom/cps1-draw-view.h
++++ b/src/burn/drv/capcom/cps1-draw-view.h
+@@ -2,8 +2,16 @@
+ #include "cps1-draw-pipeline.h"
+ 
+ namespace MBCps {
++struct Canvas {
++    uint8_t *pixels;
++    uint32_t *palette;
++    uint8_t *registers;
++    int pitch, bytesPerPixel;
++};
++extern Canvas canvas;
++
+ static inline uint8_t *registers(unsigned index) {
+-    return view ? view->registers : CpsSaveReg[index];
++    return index == 0 ? canvas.registers : view ? view->registers : CpsSaveReg[index];
+ }
+ static inline uint8_t *graphics(int address, int length) {
+     if (!view)
+@@ -18,10 +26,10 @@
+     }
+     return nullptr;
+ }
+-static inline uint32_t *palette() { return view ? view->palette : CpsPal; }
++static inline uint32_t *palette() { return canvas.palette; }
+ static inline void selectPalette(int index) { CpstPal = palette() + ((index << 4) & 0x7f0); }
+-static inline uint8_t *pixels() { return view ? reinterpret_cast<uint8_t *>(view->pixels) : pBurnDraw; }
+-static inline int pitch() { return view ? width * 2 : nBurnPitch; }
+-static inline int bytesPerPixel() { return view ? 2 : nBurnBpp; }
++static inline uint8_t *pixels() { return canvas.pixels; }
++static inline int pitch() { return canvas.pitch; }
++static inline int bytesPerPixel() { return canvas.bytesPerPixel; }
+ static inline int layers() { return view ? view->layers : nBurnLayer; }
+ }
+--- a/src/burn/drv/capcom/cps_draw.cpp
++++ b/src/burn/drv/capcom/cps_draw.cpp
+@@ -341,9 +341,14 @@
+    }
+ }
+ 
++// Cps1Frame chooses one renderer before the frame begins. Its tile loops
++// only read this canvas while that renderer owns the frame.
++MBCps::Canvas MBCps::canvas{};
++
+ void MBCps::paint(Frame &frame)
+ {
+     view = &frame;
++    canvas = {reinterpret_cast<uint8_t *>(frame.pixels), frame.palette, frame.registers, width * 2, 2};
+     CtvReady();
+     CpsClearScreen();
+     CpsLayersDoX();
+@@ -352,6 +357,7 @@
+ 
+ static void DoDraw(INT32 Recalc)
+ {
++    MBCps::canvas = {pBurnDraw, CpsPal, CpsSaveReg[0], nBurnPitch, nBurnBpp};
+ 	CtvReady(); /* Point to correct tile drawing functions */
+ 
+ 	if (bCpsUpdatePalEveryFrame)
+@@ -380,6 +386,7 @@
+ 
+ INT32 CpsRedraw(void)
+ {
++    MBCps::wait();
+ 	DoDraw(1);
+ 
+ 	CpsRecalcPal = 0;

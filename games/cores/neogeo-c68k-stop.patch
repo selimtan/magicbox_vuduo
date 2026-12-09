@@ -1,0 +1,40 @@
+--- a/src/cpu/c68k/c68k.c
++++ b/src/cpu/c68k/c68k.c
+@@ -123,6 +123,9 @@
+ 			}
+ 		}
+ 
++		// STOP idles the processor until a permitted interrupt, but time still passes.
++		if (CPU->HaltState && CPU->ICount > 0)
++			CPU->ICount = 0;
+ 		CPU->PC = PC;
+ 
+ 		return cycles - CPU->ICount;
+@@ -150,7 +153,6 @@
+ 	else
+ 	{
+ 		CPU->IRQLine = line;
+-		CPU->HaltState = 0;
+ 	}
+ }
+ 
+--- a/src/cpu/c68k/c68kmacro.h
++++ b/src/cpu/c68k/c68kmacro.h
+@@ -207,6 +207,7 @@
+ 		if (CPU->IRQState == HOLD_LINE)										\
+ 			CPU->IRQState = CLEAR_LINE;										\
+ 		CPU->IRQLine = 0;													\
++		CPU->HaltState = 0;													\
+ 		SWAP_SP()															\
+ 		res = CPU->Interrupt_CallBack(adr);									\
+ 		EXCEPTION(res)														\
+--- a/src/cpu/m68000_intf.cpp
++++ b/src/cpu/m68000_intf.cpp
+@@ -1226,7 +1226,6 @@
+ 			//m68k_set_irq(line);
+ 			SekC68KCurrentContext->IRQState = 1;	//ASSERT_LINE
+ 			SekC68KCurrentContext->IRQLine = line;
+-			SekC68KCurrentContext->HaltState = 0;
+ 		}
+ #endif
+ 

@@ -30,13 +30,16 @@ static inline void mbDirectCopy(void *destination,const void *source,size_t byte
 }
 inline int mbPresentWriterFd=-1;
 inline uint32_t mbPresentLeaseOffset=0,mbPresentLeaseBytes=0;
+// Presenter input.reserved[0] advertises support for this blit flag.
+inline constexpr uint32_t mbPresentPortraitViewport=1;
+inline constexpr uint32_t mbPresentScanlinesActive=2;
 inline void mbSetPresentLease(int fd,uint32_t offset,uint32_t size){
  if(fd<3||size<7*1024*1024)throw std::runtime_error("Missing native display lease");
  mbPresentWriterFd=fd;mbPresentLeaseOffset=offset;mbPresentLeaseBytes=size;
 }
 class MBDirectDisplay {
  int presenter=-1,fb=-1;uint8_t *memory=nullptr;size_t bytes=0;bool active=false;
- mb_present_start configuration{};mb_present_input input{};unsigned nextSlot=1;uint32_t lastSequence=0;
+ mb_present_start configuration{};mb_present_input input{};unsigned nextSlot=1;uint32_t lastSequence=0;bool awaiting=false;
  static void require(bool value,const char *what){
   if(!value)throw std::runtime_error(std::string(what)+": "+strerror(errno));
  }
@@ -65,7 +68,11 @@ class MBDirectDisplay {
   }catch(...){cleanup();throw;}
  }
  ~MBDirectDisplay(){cleanup();}
- void frame(const void *data,unsigned w,unsigned h,size_t pitch,unsigned format,const uint32_t *palette,uint32_t sequence){
+ bool portraitViewport() const { return input.reserved[0]&mbPresentPortraitViewport; }
+ bool scanlines() const { return input.reserved[0]&mbPresentScanlinesActive; }
+ bool cpu1Input() const { return input.reserved[0]&MB_PRESENT_CPU1_INPUT; }
+ bool uploadAhead() const { return input.reserved[0]&MB_PRESENT_UPLOAD_AHEAD; }
+ void frame(const void *data,unsigned w,unsigned h,size_t pitch,unsigned format,const uint32_t *palette,uint32_t sequence,bool portrait=false,bool cpu1=false,bool ahead=false){
   unsigned pixelBytes=palette?1:format==1?4:2;
   require(data&&w&&h&&w<=512&&h<=512&&format<=2&&pitch>=w*pixelBytes,"Native GPU frame");
   for(unsigned y=0;y<h;++y)mbDirectCopy(memory+input.offset+y*input.pitch,static_cast<const uint8_t*>(data)+y*pitch,w*pixelBytes);
@@ -75,9 +82,17 @@ class MBDirectDisplay {
   }
   __sync_synchronize();
   mb_present_blit frame{};frame.slot=nextSlot;frame.sequence=sequence;frame.width=w;frame.height=h;frame.format=palette?3:format;
-  require(!ioctl(presenter,MB_PRESENT_BLIT,&frame),"Native GPU/VSync frame acknowledgment");nextSlot^=1;lastSequence=sequence;
+  if(portrait)frame.reserved[0]=mbPresentPortraitViewport;
+  if(cpu1)frame.reserved[1]=MB_PRESENT_CPU1_INPUT;
+  const unsigned command=ahead?MB_PRESENT_BLIT_AHEAD:MB_PRESENT_BLIT;
+  require(!ioctl(presenter,command,&frame),"Native GPU/VSync frame acknowledgment");
+  awaiting=ahead;nextSlot^=1;lastSequence=sequence;
  }
  void sync(){
+  if(awaiting){
+   require(!ioctl(presenter,MB_PRESENT_DRAIN),"Drain pending hardware VSync");
+   awaiting=false;
+  }
   mb_present_status status{};
   require(!ioctl(presenter,MB_PRESENT_STATUS,&status),"Read native VSync completion");
   require(status.active&&status.submitted==status.presented&&status.last_sequence==lastSequence&&

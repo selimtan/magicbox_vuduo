@@ -18,6 +18,8 @@ namespace MagicBox {
 
 struct Row {
 	std::string name, id, kind, group, reference, extension, key, scope, picon, detail;
+	std::string gameVideo;
+	std::string gameSnap;
 	std::vector<Row> children;
 	bool playable() const { return kind == "stream"; }
 };

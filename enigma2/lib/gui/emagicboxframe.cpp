@@ -77,15 +77,24 @@ std::string eMagicBoxUpdates::validateSources() {
 	return actual==expected ? "" : "Magic Box güncelleme depoları eksik.";
 }
 
-gPixmap *magicBoxBackground(int width) {
+namespace {
+ePtr<gPixmap> &cachedBackground() {
 	static ePtr<gPixmap> background;
-	static int loaded = 0;
-	if (!background || loaded != width) {
+	return background;
+}
+}
+gPixmap *magicBoxBackground(int width) {
+	static int backgroundWidth = 0;
+	auto &background = cachedBackground();
+	if (!background || backgroundWidth != width) {
 		loadImage(background, width >= 1920 ? "/usr/share/enigma2/magicbox/assets/background-1920x1080.jpg" : "/usr/share/enigma2/magicbox/assets/background.jpg", 0, 0, 0);
 		if (background) getDesktop(0)->makeCompatiblePixmap(*background);
-		loaded = width;
+		backgroundWidth = width;
 	}
 	return background;
+}
+void releaseMagicBoxBackground() {
+	cachedBackground() = nullptr;
 }
 eMagicBoxFrame::eMagicBoxFrame(eWidget *parent): eWidget(parent) { setTransparent(0); }
 void eMagicBoxFrame::setText(const std::string& text) { if (m_text != text) { m_text = text; invalidate(); } }

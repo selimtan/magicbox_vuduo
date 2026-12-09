@@ -1,0 +1,17 @@
+{
+  "compiler": "mipsel-oe-linux-gcc 10.3.0",
+  "profile_sha256": "abcef8eab97d7eb6ebc6f4a93757cf56295958f443c8c294905ba30082b50bb6",
+  "source_revision": "5542c1848ef81e92db311193b01dc349bc29d7cc",
+  "training": "After 1500 initialization frames, collect 600 active frames per run; ffight, dino, captcomm, sf2, ffight, ffight. Each run uses a separate save directory.",
+  "training_frames": 3600,
+  "rom_or_bios_bytes_included": false,
+  "source_files": {
+    "src/cpu/c68k/c68k_op.c": "46bb6619d6cdd81be76e6af1ab9e926e22d87d5bde9fd2f7dd981df31aaca7a4",
+    "src/cpu/c68k/c68k_ini.c": "6e8972d5e278d86188ae5c9e32816508ad27cc8f5dd491cc7a0c51906e66e299",
+    "src/cpu/c68k/c68kmacro.h": "78fae293df57b84631d98640980894d2fb4b88df394096c84dede2d36a935607",
+    "src/cpu/c68k/c68k.c": "a87e0b09814a14c4eb34e595dd069c4940458ec45c454f9e1d53d0ef2b795076",
+    "src/cpu/c68k/magicbox_fastmem.h": "7b66bd4594b1bec74e0f53f19f06bea58b6cc8c111c3bcb4a5b16e67d75091e3",
+    "src/cpu/c68k/magicbox_taskpoll.h": "13b11dc712ed08b65c63cf7b1d09391da1df2fd58c49207935307b3c42b2f00f",
+    "src/cpu/c68k/c68k.h": "7c228c2260aafa57c4d65e550d753d9e2652f33acb4ea894e76fb0b4f7ccc491"
+  }
+}

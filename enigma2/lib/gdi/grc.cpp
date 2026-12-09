@@ -111,7 +111,8 @@ void gRC::submit(const gOpcode &o)
 		queue[wp++] = o;
 		if (wp == MAXSIZE)
 			wp = 0;
-		if (o.opcode == gOpcode::flush || o.opcode == gOpcode::shutdown || o.opcode == gOpcode::notify || o.opcode == gOpcode::externalDisplay)
+		if (o.opcode == gOpcode::flush || o.opcode == gOpcode::previewFrame ||
+			o.opcode == gOpcode::shutdown || o.opcode == gOpcode::notify || o.opcode == gOpcode::externalDisplay)
 #ifndef SYNC_PAINT
 			pthread_cond_signal(&cond); // wakeup gdi thread
 		pthread_mutex_unlock(&mutex);
@@ -837,10 +838,29 @@ gDC::~gDC()
 	delete[] m_spinner_pic;
 }
 
+void gDC::presentPreviewFrame(const ePtr<gPixmap> &frame, const eRect &position,
+							  const std::shared_ptr<std::atomic<bool>> &active)
+{
+	gOpcode command;
+	command.opcode = gOpcode::previewFrame;
+	command.dc = this;
+	command.parm.previewFrame = new gOpcode::para::ppreviewFrame{frame, position, active};
+	AddRef();
+	gRC::getInstance()->submit(command);
+}
+
 void gDC::exec(const gOpcode *o)
 {
 	switch (o->opcode)
 	{
+	case gOpcode::previewFrame:
+	{
+		const auto frame = o->parm.previewFrame;
+		if (frame->active->load() && m_pixmap && !islocked())
+			m_pixmap->blit(*frame->pixmap, frame->position, gRegion(frame->position), 0, 0, gPixmap::blitScale);
+		delete frame;
+		break;
+	}
 	case gOpcode::setBackgroundColor:
 		m_background_color = o->parm.setColor->color;
 		m_background_color_rgb = getRGB(m_background_color);

@@ -1,3 +1,5 @@
+#include "gamecatalog.h"
+#include "recompilecatalog.h"
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "model.h"
 #include <json-c/json.h>
@@ -366,7 +368,7 @@ std::string Model::fetch(const std::string& query, unsigned generation, const Ac
 }
 std::shared_ptr<Page> Model::load(const std::string& key, bool force, unsigned generation) {
 	if (key == "favorites") { auto p = favoritesPage(); remember(key, p); return p; }
-	if (!force) if (auto p = cached(key)) return p;
+	if (!force && !MagicBoxGames::liveLibrary(key)) if (auto p = cached(key)) return p;
 	auto page = std::make_shared<Page>(); page->key = key;
 	if (key == "tv") {
 		page->title = "TV · Türksat 42°E";
@@ -380,18 +382,44 @@ std::shared_ptr<Page> Model::load(const std::string& key, bool force, unsigned g
 	if (key == "games" || key.rfind("games:", 0) == 0) {
 		page->title = "Games";
 		if (key == "games") {
-			for (const auto &core : {"cps1", "cps2", "neogeo"}) {
+			for (const auto &core : {"cps1", "cps2", "cps3", "neogeo", "amiga", "c64", "sega", "atari", "openbor", "snes", "megadrive"}) {
 				Row row; row.id=core; row.group=core; row.kind="game-core";
-				row.name=std::string(core)=="neogeo" ? "NeoGeo" : std::string(core)=="cps1" ? "CPS1" : "CPS2";
-				row.detail="Final Burn Alpha · Oyunları aç"; page->rows.push_back(std::move(row));
+				row.name=MagicBoxGames::title(core);
+				row.detail=MagicBoxGames::libretro(core)?"Oyunları aç":"Final Burn Alpha · Oyunları aç"; page->rows.push_back(std::move(row));
+			}
+			Row settings;
+			settings.id = settings.kind = "games-settings";
+			settings.name = "Settings";
+			settings.detail = "Scanlines · Gamepad Options";
+			page->rows.push_back(std::move(settings));
+			for (const auto &game : MagicBoxRecompile::Games) {
+				if (access(MagicBoxRecompile::executable(game.id).c_str(), X_OK)) continue;
+				Row entry;
+				entry.id = entry.group = MagicBoxRecompile::Category;
+				entry.kind = "game-core";
+				entry.name = MagicBoxRecompile::Title;
+				entry.detail = "Yeniden derlenmiş oyunları aç";
+				page->rows.push_back(std::move(entry));
+				break;
 			}
 		} else {
 			const std::string core=key.substr(6);
-			if(core!="cps1" && core!="cps2" && core!="neogeo")throw std::runtime_error("Oyun sistemi geçersiz.");
-			page->title="Games · "+std::string(core=="neogeo"?"NeoGeo":core=="cps1"?"CPS1":"CPS2");
-			auto catalog=json(read(m_paths.data+"/games.json"));
+			const bool recompile = core == MagicBoxRecompile::Category;
+			if(!recompile && !MagicBoxGames::valid(core))throw std::runtime_error("Oyun sistemi geçersiz.");
+			const std::string title = recompile ? MagicBoxRecompile::Title : MagicBoxGames::title(core);
+			page->title="Games · "+title;
 			std::map<std::string,std::string> supported;
-			for(auto value:array(field(catalog.get(),"games"))) if(str(value,"core")==core) supported[str(value,"id")]=str(value,"title");
+			std::map<std::string,std::string> originalCores;
+			if (recompile) {
+				for (const auto &game : MagicBoxRecompile::Games)
+					if (access(MagicBoxRecompile::executable(game.id).c_str(), X_OK) == 0) {
+						supported.emplace(game.id, game.title);
+						originalCores.emplace(game.id, game.originalCore);
+					}
+			} else if (!MagicBoxGames::systemDirectoryOnly(core)) {
+				auto catalog=json(read(m_paths.data+"/games.json"));
+				for(auto value:array(field(catalog.get(),"games"))) if(str(value,"core")==core) supported[str(value,"id")]=str(value,"title");
+			}
 			std::vector<std::string> roots{"/media/hdd/games/roms", "/media/usb/games/roms"};
 			if(std::filesystem::exists(m_paths.gamesConfig)) {
 				auto config=json(read(m_paths.gamesConfig));
@@ -402,19 +430,37 @@ std::shared_ptr<Page> Model::load(const std::string& key, bool force, unsigned g
 				}
 			}
 			std::set<std::string> seen;
-			for(const auto &root:roots) for(const auto &directory:{std::filesystem::path(root),std::filesystem::path(root)/core}) {
-				if(!directory.is_absolute())continue;
-				std::error_code error;unsigned inspected=0;
-				for(std::filesystem::directory_iterator it(directory,error),end;it!=end&&!error;it.increment(error)) {
-					if(generation!=m_generation||m_stop)return page;
-					if(++inspected>20000)break;
-					std::string extension=it->path().extension();if(extension!=".zip")continue;
-					std::string id=it->path().stem();auto found=supported.find(id);
-					if(found==supported.end()||seen.count(id)||!it->is_regular_file(error))continue;
-					seen.insert(id);Row row;row.id=id;row.kind="game-file";row.group=core;
-					row.name=found->second;row.reference=it->path();row.extension=".zip";
-					row.detail=(core=="neogeo"?"NeoGeo":core=="cps1"?"CPS1":"CPS2")+std::string(" · ")+id+" · OK ile oyna";
-					page->rows.push_back(std::move(row));
+			for(const auto &root:roots) {
+				const std::filesystem::path base(root);
+				std::vector<std::filesystem::path> directories{base / core};
+				if (!MagicBoxGames::systemDirectoryOnly(core)) directories.insert(directories.begin(), base);
+				if (recompile)
+					for (const auto &game : MagicBoxRecompile::Games)
+						directories.push_back(base / game.originalCore);
+				for(const auto &directory:directories) {
+					if(!directory.is_absolute())continue;
+					std::error_code error;unsigned inspected=0;
+					for(std::filesystem::directory_iterator it(directory,error),end;it!=end&&!error;it.increment(error)) {
+						if(generation!=m_generation||m_stop)return page;
+						if(++inspected>20000)break;
+						std::string extension=it->path().extension();if(!MagicBoxGames::accepts(recompile ? "cps1" : core,extension))continue;
+						std::string id=it->path().stem();auto found=supported.find(id);
+						if((!MagicBoxGames::libretro(core)&&found==supported.end())||seen.count(id)||!it->is_regular_file(error))continue;
+						seen.insert(id);Row row;row.id=id;row.kind="game-file";row.group=core;
+						row.name=MagicBoxGames::libretro(core)?id:found->second;row.reference=it->path();row.extension=extension;
+						row.detail=title+" · "+id+" · OK ile oyna";
+						const auto &videoCore = recompile ? originalCores.at(id) : core;
+						const auto video = base.parent_path() / "videos" / videoCore / (id + ".mp4");
+						std::error_code videoError;
+						if (std::filesystem::is_regular_file(video, videoError))
+							row.gameVideo = video.string();
+						else if (core == "amiga") {
+							const auto snap = base.parent_path() / "snaps" / core / (id + ".png");
+							if (std::filesystem::is_regular_file(snap, videoError))
+								row.gameSnap = snap.string();
+						}
+						page->rows.push_back(std::move(row));
+					}
 				}
 			}
 			std::sort(page->rows.begin(),page->rows.end(),[](const Row&a,const Row&b){return a.name<b.name;});

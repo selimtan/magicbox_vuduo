@@ -45,11 +45,14 @@ int main(int argc, char** argv) {
 	assert(MagicBoxDrawing::adjacentTab(0,-1)==4 && MagicBoxDrawing::adjacentTab(2,-1)==5);
 	int tab=0; for(int i=0;i<7;++i) tab=MagicBoxDrawing::adjacentTab(tab,1); assert(tab==0);
 	fs::path root = argv[1]; fs::create_directories(root);
+	root = fs::canonical(root);
 	Paths p; p.data = argv[2]; p.account = (root/"private/account.json").string(); p.favorites = (root/"favorites/favorites.json").string(); p.cache = (root/"cache").string(); p.channels = (root/"channels.json").string();
 	p.nostaljiAccount = (root/"nostalji/account.json").string();
 	p.gamesConfig=(root/"games-paths.json").string();
 	fs::create_directories(root/"games/cps1");
 	{std::ofstream f(root/"games/cps1/sf2.zip");f<<"fixture";}
+	fs::create_directories(root/"videos/cps1");
+	{std::ofstream f(root/"videos/cps1/sf2.mp4");f<<"fixture";}
 	{std::ofstream f(p.gamesConfig);f<<"{\"roots\":[\""<<(root/"games").string()<<"\"]}";}
 	p.media=(root/"media").string();p.mediaMounts=(root/"devices").string();p.settings=(root/"settings").string();
 	fs::create_directories(fs::path(p.media)/"Türkçe klasör");fs::create_directories(p.mediaMounts);
@@ -66,11 +69,53 @@ int main(int argc, char** argv) {
 	{
 		Model model(p);
 		auto games=wait([&](auto callback){model.request("games",callback);});
-		assert(games->rows.size()==3 && games->rows[0].group=="cps1" && games->rows[2].group=="neogeo");
+		assert(games->rows.size()==12 && games->rows[0].group=="cps1" && games->rows[2].group=="cps3" && games->rows[3].group=="neogeo" && games->rows[4].group=="amiga" && games->rows[5].group=="c64" && games->rows[6].group=="sega" && games->rows[7].group=="atari" && games->rows[8].group=="openbor" && games->rows[9].group=="snes" && games->rows[9].name=="SNES" && games->rows[10].group=="megadrive" && games->rows[11].kind=="games-settings" && games->rows[11].name=="Settings");
 		auto cps=wait([&](auto callback){model.request("games:cps1",callback);});
-		assert(cps->error.empty() && cps->rows.size()==1 && cps->rows[0].id=="sf2");
+        fs::create_directories(root/"games/amiga");fs::create_directories(root/"games/c64");
+        for(const auto& name:{"Silkworm.ADF","wrong.zip"}){std::ofstream f(root/"games/amiga"/name);f<<"fixture";}
+        for(const auto& name:{"River Raid.D64","Boulder Dash.t64","wrong.zip"}){std::ofstream f(root/"games/c64"/name);f<<"fixture";}
+        auto amiga=wait([&](auto callback){model.request("games:amiga",callback);});
+        assert(amiga->error.empty() && amiga->rows.size()==1 && amiga->rows[0].name=="Silkworm" && amiga->rows[0].extension==".ADF");
+        assert(amiga->rows[0].gameVideo.empty());
+        fs::create_directories(root/"snaps/amiga");
+        { std::ofstream file(root/"games/amiga/Banshee.LHA"); file << "fixture"; }
+        { std::ofstream file(root/"snaps/amiga/Banshee.png"); file << "fixture"; }
+        auto refreshedAmiga=wait([&](auto callback){model.request("games:amiga",callback);});
+        assert(refreshedAmiga->error.empty() && refreshedAmiga->rows.size()==2);
+        assert(refreshedAmiga->rows[0].name=="Banshee" && refreshedAmiga->rows[0].extension==".LHA");
+        assert(refreshedAmiga->rows[0].gameSnap==(root/"snaps/amiga/Banshee.png").string());
+        assert(model.service(refreshedAmiga->rows[0])==(root/"games/amiga/Banshee.LHA").string());
+        assert(refreshedAmiga->rows[1].name=="Silkworm");
+        auto c64=wait([&](auto callback){model.request("games:c64",callback);});
+        assert(c64->error.empty() && c64->rows.size()==2 && c64->rows[1].name=="River Raid");
+        fs::create_directories(root/"games/snes");
+        for (const auto &name : {"Cartridge.SFC", "ignored.zip", "gamelist.xml"}) {
+            std::ofstream file(root/"games/snes"/name);
+            file << "fixture";
+        }
+        { std::ofstream file(root/"games/outside.smc"); file << "fixture"; }
+        auto snes = wait([&](auto callback) { model.request("games:snes", callback); });
+        assert(snes->error.empty() && snes->title=="Games · SNES" && snes->rows.size()==1);
+        assert(snes->rows[0].group=="snes" && snes->rows[0].name=="Cartridge" &&
+               model.service(snes->rows[0])==(root/"games/snes/Cartridge.SFC").string());
+        { std::ofstream file(root/"games/snes/Second.smc"); file << "fixture"; }
+        auto refreshedSnes = wait([&](auto callback) { model.request("games:snes", callback); });
+        assert(refreshedSnes->rows.size()==2 && refreshedSnes->rows[1].name=="Second");
+        fs::create_directories(root/"games/sega");
+        {std::ofstream f(root/"games/sega/shdancer.zip");f<<"fixture";}
+        {std::ofstream f(root/"games/sega/ignored.adf");f<<"fixture";}
+        auto sega=wait([&](auto callback){model.request("games:sega",callback);});
+        assert(sega->error.empty()&&sega->rows.size()==1&&sega->rows[0].group=="sega"&&sega->rows[0].id=="shdancer");
+        fs::create_directories(root/"games/atari");
+        {std::ofstream f(root/"games/atari/atetris.zip");f<<"fixture";}
+        {std::ofstream f(root/"games/atari/ignored.adf");f<<"fixture";}
+        auto atari=wait([&](auto callback){model.request("games:atari",callback);});
+        assert(atari->error.empty() && atari->rows.size()==1 && atari->rows[0].id=="atetris" && atari->title=="Games · Atari Arcade");
+        auto bad=wait([&](auto callback){model.request("games:../amiga",callback);});assert(!bad->error.empty());
+        assert(cps->error.empty() && cps->rows.size()==1 && cps->rows[0].id=="sf2");
 		assert(cps->rows[0].kind=="game-file" && !cps->rows[0].playable());
 		assert(model.service(cps->rows[0])==(root/"games/cps1/sf2.zip").string());
+		assert(cps->rows[0].gameVideo==(root/"videos/cps1/sf2.mp4").string());
 		auto emptyCore=wait([&](auto callback){model.request("games:cps2",callback);});
 		assert(emptyCore->rows.empty() && !emptyCore->error.empty());
 

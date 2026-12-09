@@ -1,0 +1,482 @@
+--- a/src/burn/drv/capcom/d_cps1.cpp
++++ b/src/burn/drv/capcom/d_cps1.cpp
+@@ -1,4 +1,14 @@
+ #include "cps.h"
++
++// ROM revisions and Pokonyan board data from FBNeo 8963ce1b4e504d63963582eaa1fee6f4e3d31da3.
++static bool magicboxLaterForgottn;
++static bool magicboxEuropeanWillow;
++
++void MagicBoxCps1SetRomRevision(bool laterForgottn, bool europeanWillow)
++{
++	magicboxLaterForgottn = laterForgottn;
++	magicboxEuropeanWillow = europeanWillow;
++}
+ #include "timekpr.h"
+ 
+ #define CPS1_68K_PROGRAM_BYTESWAP			1
+@@ -713,6 +723,37 @@
+ };
+ 
+ STDINPUTINFO(Pang3)
++
++static struct BurnInputInfo PokonyanInputList[] =
++{
++	{"P1 Coin"          , BIT_DIGITAL  , CpsInp018+0, "p1 coin"   },
++	{"P1 Start"         , BIT_DIGITAL  , CpsInp018+4, "p1 start"  },
++	{"P1 Up"            , BIT_DIGITAL  , CpsInp001+3, "p1 up"     },
++	{"P1 Down"          , BIT_DIGITAL  , CpsInp001+2, "p1 down"   },
++	{"P1 Left"          , BIT_DIGITAL  , CpsInp001+1, "p1 left"   },
++	{"P1 Right"         , BIT_DIGITAL  , CpsInp001+0, "p1 right"  },
++	{"P1 Attack"        , BIT_DIGITAL  , CpsInp001+4, "p1 fire 1" },
++	{"P1 Jump"          , BIT_DIGITAL  , CpsInp001+5, "p1 fire 2" },
++	{"P1 Fire 3"        , BIT_DIGITAL  , CpsInp001+6, "p1 fire 3" },
++
++	{"P2 Coin"          , BIT_DIGITAL  , CpsInp018+1, "p2 coin"   },
++	{"P2 Start"         , BIT_DIGITAL  , CpsInp018+5, "p2 start"  },
++	{"P2 Up"            , BIT_DIGITAL  , CpsInp000+3, "p2 up"     },
++	{"P2 Down"          , BIT_DIGITAL  , CpsInp000+2, "p2 down"   },
++	{"P2 Left"          , BIT_DIGITAL  , CpsInp000+1, "p2 left"   },
++	{"P2 Right"         , BIT_DIGITAL  , CpsInp000+0, "p2 right"  },
++	{"P2 Attack"        , BIT_DIGITAL  , CpsInp000+4, "p2 fire 1" },
++	{"P2 Jump"          , BIT_DIGITAL  , CpsInp000+5, "p2 fire 2" },
++	{"P2 Fire 3"        , BIT_DIGITAL  , CpsInp000+6, "p2 fire 3" },
++
++	{"Reset"            , BIT_DIGITAL  , &CpsReset  , "reset"     },
++	{"Service"          , BIT_DIGITAL  , CpsInp018+2, "service"   },
++	{"Dip A"            , BIT_DIPSWITCH, &Cpi01A    , "dip"       },
++	{"Dip B"            , BIT_DIPSWITCH, &Cpi01C    , "dip"       },
++	{"Dip C"            , BIT_DIPSWITCH, &Cpi01E    , "dip"       },
++};
++
++STDINPUTINFO(Pokonyan)
+ 
+ static struct BurnInputInfo PnickjInputList[] =
+ {
+@@ -2847,6 +2888,70 @@
+ };
+ 
+ STDDIPINFO(Pang3)
++
++static struct BurnDIPInfo PokonyanDIPList[]=
++{
++	// Defaults
++	{0x14, 0xff, 0xff, 0x41, NULL                     },
++	{0x15, 0xff, 0xff, 0x04, NULL                     },
++	{0x16, 0xff, 0xff, 0x00, NULL                     },
++
++	{0   , 0xfe, 0   , 4   , "Coinage"                },
++	{0x14, 0x01, 0x03, 0x03, "4 Coins 1 Credit"       },
++	{0x14, 0x01, 0x03, 0x02, "3 Coins 1 Credit"       },
++	{0x14, 0x01, 0x03, 0x00, "2 Coins 1 Credit"       },
++	{0x14, 0x01, 0x03, 0x01, "1 Coin  1 Credit"       },
++
++	{0   , 0xfe, 0   , 2   , "Controls"               },
++	{0x14, 0x01, 0x40, 0x40, "Digital"                },
++	{0x14, 0x01, 0x40, 0x00, "Wheel"                  }, // I assume this enables the wheel as the directions don't work (and the left/right input check just flashes) - not worked out to hook the wheel up yet though
++
++	// Dip B
++	{0   , 0xfe, 0   , 4   , "Demo Sounds"            },
++	{0x15, 0x01, 0x03, 0x03, "Off"                    },
++	{0x15, 0x01, 0x03, 0x02, "Every 4"                },
++	{0x15, 0x01, 0x03, 0x01, "Every 2"                },
++	{0x15, 0x01, 0x03, 0x00, "On"                     },
++
++	{0   , 0xfe, 0   , 2   , "Prize Mode"             },
++	{0x15, 0x01, 0x04, 0x04, "Not Used"               },
++	{0x15, 0x01, 0x04, 0x00, "Used"                   },
++
++	{0   , 0xfe, 0   , 2   , "Credit Mode"            },
++	{0x15, 0x01, 0x08, 0x00, "Off"                    },
++	{0x15, 0x01, 0x08, 0x08, "On"                     },
++
++	{0   , 0xfe, 0   , 2   , "Max Stage"              },
++	{0x15, 0x01, 0x10, 0x10, "2"                      },
++	{0x15, 0x01, 0x10, 0x00, "3"                      },
++
++	{0   , 0xfe, 0   , 2   , "Card Check"             },
++	{0x15, 0x01, 0x20, 0x00, "Off"                    },
++	{0x15, 0x01, 0x20, 0x20, "On"                     },
++
++	{0   , 0xfe, 0   , 2   , "Unknown"                },
++	{0x15, 0x01, 0x80, 0x80, "1.0 sec"                },
++	{0x15, 0x01, 0x80, 0x00, "1.2 sec"                },
++
++	// Dip C
++	{0   , 0xfe, 0   , 2   , "Body Check"             },
++	{0x16, 0x01, 0x02, 0x00, "Off"                    },
++	{0x16, 0x01, 0x02, 0x02, "On"                     },
++
++	{0   , 0xfe, 0   , 2   , "Screen Stop"            },
++	{0x16, 0x01, 0x08, 0x00, "Off"                    },
++	{0x16, 0x01, 0x08, 0x08, "On"                     },
++
++	{0   , 0xfe, 0   , 2   , "Flip"                   },
++	{0x16, 0x01, 0x10, 0x00, "Off"                    },
++	{0x16, 0x01, 0x10, 0x10, "On"                     },
++
++	{0   , 0xfe, 0   , 2   , "Game Mode"              },
++	{0x16, 0x01, 0x80, 0x00, "Game"                   },
++	{0x16, 0x01, 0x80, 0x80, "Test"                   },
++};
++
++STDDIPINFO(Pokonyan)
+ 
+ static struct BurnDIPInfo PnickjDIPList[]=
+ {
+@@ -5368,6 +5473,38 @@
+ STD_ROM_PICK(Fcrash)
+ STD_ROM_FN(Fcrash)
+ 
++static struct BurnRomInfo PokonyanRomDesc[] = {
++	{ "xmqq-12f.bin",  0x020000, 0x196297bf, BRF_ESS | BRF_PRG | CPS1_68K_PROGRAM_BYTESWAP },
++	{ "xmqq-12h.bin",  0x020000, 0x2d7ee2e9, BRF_ESS | BRF_PRG | CPS1_68K_PROGRAM_BYTESWAP },
++	{ "xmqq-13f.bin",  0x020000, 0x8f6abf26, BRF_ESS | BRF_PRG | CPS1_68K_PROGRAM_BYTESWAP },
++	{ "xmqq-13h.bin",  0x020000, 0x3fefe432, BRF_ESS | BRF_PRG | CPS1_68K_PROGRAM_BYTESWAP },
++
++	{ "xmqq-4b.bin",   0x020000, 0x933ab76d, BRF_GRA | CPS1_TILES },
++	{ "xmqq-4a.bin",   0x020000, 0xb098e7a9, BRF_GRA | CPS1_TILES },
++	{ "xmqq-9b.bin",   0x020000, 0xb66d62d4, BRF_GRA | CPS1_TILES },
++	{ "xmqq-9a.bin",   0x020000, 0x9c23e40b, BRF_GRA | CPS1_TILES },
++	{ "xmqq-5e.bin",   0x020000, 0x63d06d6f, BRF_GRA | CPS1_TILES },
++	{ "xmqq-5c.bin",   0x020000, 0xe2169bb5, BRF_GRA | CPS1_TILES },
++	{ "xmqq-8h.bin",   0x020000, 0x113121f5, BRF_GRA | CPS1_TILES },
++	{ "xmqq-8f.bin",   0x020000, 0xbeb00e07, BRF_GRA | CPS1_TILES },
++	{ "xmqq-5b.bin",   0x020000, 0x05354905, BRF_GRA | CPS1_TILES },
++	{ "xmqq-5a.bin",   0x020000, 0xbd40215e, BRF_GRA | CPS1_TILES },
++	{ "xmqq-10b.bin",  0x020000, 0x9fa773ef, BRF_GRA | CPS1_TILES },
++	{ "xmqq-10a.bin",  0x020000, 0x638d4bc7, BRF_GRA | CPS1_TILES },
++	{ "xmqq-7e.bin",   0x020000, 0x72c45858, BRF_GRA | CPS1_TILES },
++	{ "xmqq-7c.bin",   0x020000, 0xd91cda18, BRF_GRA | CPS1_TILES },
++	{ "xmqq-9h.bin",   0x020000, 0x3cd8594b, BRF_GRA | CPS1_TILES },
++	{ "xmqq-9f.bin",   0x020000, 0x1ec10bed, BRF_GRA | CPS1_TILES },
++
++	{ "xmqq-13b.bin",  0x010000, 0x4e8b81a8, BRF_PRG | CPS1_Z80_PROGRAM },
++
++	{ "xmqq-12c.bin",  0x020000, 0x71ac69ad, BRF_SND | CPS1_OKIM6295_SAMPLES },
++	{ "xmqq-13c.bin",  0x020000, 0x71e29699, BRF_SND | CPS1_OKIM6295_SAMPLES },
++};
++
++STD_ROM_PICK(Pokonyan)
++STD_ROM_FN(Pokonyan)
++
+ static struct BurnRomInfo ForgottnRomDesc[] = {
+ 	{ "lw11.12f",      0x020000, 0x73e920b7, BRF_ESS | BRF_PRG | CPS1_68K_PROGRAM_BYTESWAP },
+ 	{ "lw15.12h",      0x020000, 0x50d7012d, BRF_ESS | BRF_PRG | CPS1_68K_PROGRAM_BYTESWAP },
+@@ -5407,7 +5544,55 @@
+ 	{ "lwio.12b",      0x000117, 0xad52b90c, BRF_OPT },
+ };
+ 
+-STD_ROM_PICK(Forgottn)
++static struct BurnRomInfo ForgottnCurrentRomDesc[] = {
++	{ "lw40.12f",      0x020000, 0x73e920b7, BRF_ESS | BRF_PRG | CPS1_68K_PROGRAM_BYTESWAP }, /* Higher program numbers indicates a later revision */
++	{ "lw41.12h",      0x020000, 0x58210b9e, BRF_ESS | BRF_PRG | CPS1_68K_PROGRAM_BYTESWAP }, /* 1 byte difference: 0x66D4 == 0x0C versus 0x04 in lw15.12h below */
++	{ "lw42.13f",      0x020000, 0xbea45994, BRF_ESS | BRF_PRG | CPS1_68K_PROGRAM_BYTESWAP },
++	{ "lw43.13h",      0x020000, 0x539b2339, BRF_ESS | BRF_PRG | CPS1_68K_PROGRAM_BYTESWAP },
++	{ "lw-07.10g",     0x080000, 0xfd252a26, BRF_ESS | BRF_PRG | CPS1_68K_PROGRAM_NO_BYTESWAP },
++
++	{ "lw_2.2b",       0x020000, 0x4bd75fee, BRF_GRA | CPS1_TILES },
++	{ "lw_1.2a",       0x020000, 0x65f41485, BRF_GRA | CPS1_TILES },
++	{ "lw-08.9b",      0x080000, 0x25a8e43c, BRF_GRA | CPS1_TILES },
++	{ "lw_18.5e",      0x020000, 0xb4b6241b, BRF_GRA | CPS1_TILES },
++	{ "lw_17.5c",      0x020000, 0xc5eea115, BRF_GRA | CPS1_TILES },
++	{ "lw_30.8h",      0x020000, 0xb385954e, BRF_GRA | CPS1_TILES },
++	{ "lw_29.8f",      0x020000, 0x7bda1ac6, BRF_GRA | CPS1_TILES },
++	{ "lw_4.3b",       0x020000, 0x50cf757f, BRF_GRA | CPS1_TILES },
++	{ "lw_3.3a",       0x020000, 0xc03ef278, BRF_GRA | CPS1_TILES },
++	{ "lw_20.7e",      0x020000, 0xdf1a3665, BRF_GRA | CPS1_TILES },
++	{ "lw_19.7c",      0x020000, 0x15af8440, BRF_GRA | CPS1_TILES },
++	{ "lw_32.9h",      0x020000, 0x30967a15, BRF_GRA | CPS1_TILES },
++	{ "lw_31.9f",      0x020000, 0xc49d37fb, BRF_GRA | CPS1_TILES },
++	{ "lw-02.6b",      0x080000, 0x43e6c5c8, BRF_GRA | CPS1_TILES },
++	{ "lw_14.10b",     0x020000, 0x82862cce, BRF_GRA | CPS1_TILES },
++	{ "lw_13.10a",     0x020000, 0xb81c0e96, BRF_GRA | CPS1_TILES },
++	{ "lw-06.9d",      0x080000, 0x5b9edffc, BRF_GRA | CPS1_TILES },
++	{ "lw_26.10e",     0x020000, 0x57bcd032, BRF_GRA | CPS1_TILES },
++	{ "lw_25.10c",     0x020000, 0xbac91554, BRF_GRA | CPS1_TILES },
++	{ "lw_16.11b",     0x020000, 0x40b26554, BRF_GRA | CPS1_TILES },
++	{ "lw_15.11a",     0x020000, 0x1b7d2e07, BRF_GRA | CPS1_TILES },
++	{ "lw_28.11e",     0x020000, 0xa805ad30, BRF_GRA | CPS1_TILES },
++	{ "lw_27.11c",     0x020000, 0x103c1bd2, BRF_GRA | CPS1_TILES },
++
++	{ "lw_37.13c",     0x010000, 0x59df2a63, BRF_PRG | CPS1_Z80_PROGRAM },
++
++	{ "lw-03u.12e",    0x020000, 0x807d051f, BRF_SND | CPS1_OKIM6295_SAMPLES },
++	{ "lw-04u.13e",    0x020000, 0xe6cd098e, BRF_SND | CPS1_OKIM6295_SAMPLES },
++
++	A_BOARD_PLDS
++
++	{ "lw621.1a",      0x000117, 0x5eec6ce9, BRF_OPT },	// b-board PLDs
++	{ "lwio.12b",      0x000117, 0xad52b90c, BRF_OPT },
++};
++
++static struct BurnRomInfo* ForgottnPickRom(UINT32 i)
++{
++	if (magicboxLaterForgottn)
++		return i < sizeof(ForgottnCurrentRomDesc) / sizeof(ForgottnCurrentRomDesc[0]) ? &ForgottnCurrentRomDesc[i] : NULL;
++	return i < sizeof(ForgottnRomDesc) / sizeof(ForgottnRomDesc[0]) ? &ForgottnRomDesc[i] : NULL;
++}
++
+ STD_ROM_FN(Forgottn)
+ 
+ static struct BurnRomInfo ForgottnuRomDesc[] = {
+@@ -10602,7 +10787,45 @@
+ 	{ "lwio.11e",      0x000117, 0xad52b90c, BRF_OPT },
+ };
+ 
+-STD_ROM_PICK(Willow)
++static struct BurnRomInfo WillowCurrentRomDesc[] = {
++	// No "Warning" (c) Capcom U.S.A., genuine export ROM labels
++	{ "wle_30.11f",    0x020000, 0x15372aa2, BRF_ESS | BRF_PRG | CPS1_68K_PROGRAM_BYTESWAP },
++	{ "wle_35.11h",    0x020000, 0x2e64623b, BRF_ESS | BRF_PRG | CPS1_68K_PROGRAM_BYTESWAP },
++	{ "wlu_31.12f",    0x020000, 0x0eb48a83, BRF_ESS | BRF_PRG | CPS1_68K_PROGRAM_BYTESWAP },
++	{ "wlu_36.12h",    0x020000, 0x36100209, BRF_ESS | BRF_PRG | CPS1_68K_PROGRAM_BYTESWAP },
++	{ "wlm-32.8h",     0x080000, 0xdfd9f643, BRF_ESS | BRF_PRG | CPS1_68K_PROGRAM_NO_BYTESWAP },
++
++	{ "wlm-7.7a",      0x080000, 0xafa74b73, BRF_GRA | CPS1_TILES },
++	{ "wlm-5.9a",      0x080000, 0x12a0dc0b, BRF_GRA | CPS1_TILES },
++	{ "wlm-3.3a",      0x080000, 0xc6f2abce, BRF_GRA | CPS1_TILES },
++	{ "wlm-1.5a",      0x080000, 0x4aa4c6d3, BRF_GRA | CPS1_TILES },
++	{ "wl_24.7d",      0x020000, 0x6f0adee5, BRF_GRA | CPS1_TILES },
++	{ "wl_14.7c",      0x020000, 0x9cf3027d, BRF_GRA | CPS1_TILES },
++	{ "wl_26.9d",      0x020000, 0xf09c8ecf, BRF_GRA | CPS1_TILES },
++	{ "wl_16.9c",      0x020000, 0xe35407aa, BRF_GRA | CPS1_TILES },
++	{ "wl_20.3d",      0x020000, 0x84992350, BRF_GRA | CPS1_TILES },
++	{ "wl_10.3c",      0x020000, 0xb87b5a36, BRF_GRA | CPS1_TILES },
++	{ "wl_22.5d",      0x020000, 0xfd3f89f0, BRF_GRA | CPS1_TILES },
++	{ "wl_12.5c",      0x020000, 0x7da49d69, BRF_GRA | CPS1_TILES },
++
++	{ "wl_09.12b",     0x010000, 0xf6b3d060, BRF_PRG | CPS1_Z80_PROGRAM },
++
++	{ "wl_18.11c",     0x020000, 0xbde23d4d, BRF_SND | CPS1_OKIM6295_SAMPLES },
++	{ "wl_19.12c",     0x020000, 0x683898f5, BRF_SND | CPS1_OKIM6295_SAMPLES },
++
++	A_BOARD_PLDS
++
++	{ "wl24b.1a",      0x000117, 0x7101cdf1, BRF_OPT },	// b-board PLDs
++	{ "lwio.11e",      0x000117, 0xad52b90c, BRF_OPT },
++};
++
++static struct BurnRomInfo* WillowPickRom(UINT32 i)
++{
++	if (magicboxEuropeanWillow)
++		return i < sizeof(WillowCurrentRomDesc) / sizeof(WillowCurrentRomDesc[0]) ? &WillowCurrentRomDesc[i] : NULL;
++	return i < sizeof(WillowRomDesc) / sizeof(WillowRomDesc[0]) ? &WillowRomDesc[i] : NULL;
++}
++
+ STD_ROM_FN(Willow)
+ 
+ static struct BurnRomInfo WillowoRomDesc[] = {
+@@ -11379,6 +11602,7 @@
+ 	{ "pang3b3"     , CPS_B_04    , mapper_pang3 , 0, NULL                }, // hacked to run on Final Fight C-Board
+ 	{ "pang3j"      , CPS_B_21_DEF, mapper_pang3 , 0, NULL                },
+ 	{ "pnickj"      , CPS_B_21_DEF, mapper_PKB10B, 0, NULL                },
++	{ "pokonyan"    , CPS_B_21_DEF, mapper_pokon , 0, NULL                },
+ 	{ "punisher"    , CPS_B_21_QS3, mapper_PS63B , 0, punisher_decode     },
+ 	{ "punisheru"   , CPS_B_21_QS3, mapper_PS63B , 0, punisher_decode     },
+ 	{ "punisherj"   , CPS_B_21_QS3, mapper_PS63B , 0, punisher_decode     },
+@@ -12301,13 +12525,13 @@
+ 	INT32 nRet = 0;
+ 	
+ 	Forgottn = 1;
+-	Cps1GfxLoadCallbackFunction = CpsLoadTilesForgottn;
+-	
++	Cps1GfxLoadCallbackFunction = magicboxLaterForgottn ? CpsLoadTilesForgottnCurrent : CpsLoadTilesForgottn;
++
+ 	nRet = DrvInit();
+-	
++	if (nRet) return nRet;
++
+ 	CpsStar = CpsGfx + nCpsGfxLen - 0x2000;
+-	
+-	CpsLoadStarsForgottnAlt(CpsStar, 15);
++	CpsLoadStarsForgottnAlt(CpsStar, magicboxLaterForgottn ? 18 : 15);
+ 	
+ 	return nRet;
+ }
+@@ -15631,6 +15855,16 @@
+ 	&CpsRecalcPal, 0x1000, 384, 224, 4, 3
+ };
+ 
++struct BurnDriver BurnDrvPokonyan = {
++	"pokonyan", NULL, NULL, NULL, "1994",
++	"Pokonyan! Balloon (Japan 940322)\0", NULL, "Capcom", "CPS1",
++	NULL, NULL, NULL, NULL,
++	BDF_GAME_WORKING, 2, HARDWARE_CAPCOM_CPS1_GENERIC, GBF_MISC, 0,
++	NULL, PokonyanRomInfo, PokonyanRomName, NULL, NULL, PokonyanInputInfo, PokonyanDIPInfo,
++	DrvInit, DrvExit, Cps1Frame, CpsRedraw, CpsAreaScan,
++	&CpsRecalcPal, 0x1000, 384, 224, 4, 3
++};
++
+ struct BurnDriver BurnDrvCpsPnickj = {
+ 	"pnickj", NULL, NULL, NULL, "1994",
+ 	"Pnickies (940608 Japan)\0", NULL, "Compile (Capcom license)", "CPS1",
+--- a/src/burn/drv/capcom/cps.cpp
++++ b/src/burn/drv/capcom/cps.cpp
+@@ -892,6 +892,35 @@
+ 	CpsLoadOne(Tile + 4, nStart + 5, 0, 1);
+ 	CpsLoadOne(Tile + 4, nStart + 6, 0, 2);
+ 	CpsLoadOne(Tile + 4, nStart + 7, 0, 3);
++	return 0;
++}
++
++INT32 CpsLoadTilesForgottnCurrent(INT32 nStart)
++{
++	CpsLoadOne(CpsGfx + 0 + 0x000000, nStart +  0, 0, 0);
++	CpsLoadOne(CpsGfx + 0 + 0x000000, nStart +  1, 0, 1);
++	CpsLoadOne(CpsGfx + 0 + 0x000000, nStart +  2, 1, 2);
++	CpsLoadOne(CpsGfx + 4 + 0x000000, nStart +  3, 0, 0);
++	CpsLoadOne(CpsGfx + 4 + 0x000000, nStart +  4, 0, 1);
++	CpsLoadOne(CpsGfx + 4 + 0x000000, nStart +  5, 0, 2);
++	CpsLoadOne(CpsGfx + 4 + 0x000000, nStart +  6, 0, 3);
++	CpsLoadOne(CpsGfx + 0 + 0x100000, nStart +  7, 0, 0);
++	CpsLoadOne(CpsGfx + 0 + 0x100000, nStart +  8, 0, 1);
++	CpsLoadOne(CpsGfx + 4 + 0x100000, nStart +  9, 0, 0);
++	CpsLoadOne(CpsGfx + 4 + 0x100000, nStart + 10, 0, 1);
++	CpsLoadOne(CpsGfx + 4 + 0x100000, nStart + 11, 0, 2);
++	CpsLoadOne(CpsGfx + 4 + 0x100000, nStart + 12, 0, 3);
++	CpsLoadOne(CpsGfx + 0 + 0x200000, nStart + 13, 1, 0);
++	CpsLoadOne(CpsGfx + 0 + 0x200000, nStart + 14, 0, 2);
++	CpsLoadOne(CpsGfx + 0 + 0x200000, nStart + 15, 0, 3);
++	CpsLoadOne(CpsGfx + 4 + 0x200000, nStart + 16, 1, 0);
++	CpsLoadOne(CpsGfx + 4 + 0x200000, nStart + 17, 0, 2);
++	CpsLoadOne(CpsGfx + 4 + 0x200000, nStart + 18, 0, 3);
++	CpsLoadOne(CpsGfx + 0 + 0x300000, nStart + 19, 0, 2);
++	CpsLoadOne(CpsGfx + 0 + 0x300000, nStart + 20, 0, 3);
++	CpsLoadOne(CpsGfx + 4 + 0x300000, nStart + 21, 0, 2);
++	CpsLoadOne(CpsGfx + 4 + 0x300000, nStart + 22, 0, 3);
++
+ 	return 0;
+ }
+ 
+--- a/src/burn/drv/capcom/cps.h
++++ b/src/burn/drv/capcom/cps.h
+@@ -36,6 +36,7 @@
+ INT32 CpsLoadTiles(UINT8 *Tile,INT32 nStart);
+ INT32 CpsLoadTilesByte(UINT8 *Tile,INT32 nStart);
+ INT32 CpsLoadTilesForgottn(INT32 nStart);
++INT32 CpsLoadTilesForgottnCurrent(INT32 nStart);
+ INT32 CpsLoadTilesForgottnu(INT32 nStart);
+ INT32 CpsLoadTilesPang(UINT8 *Tile,INT32 nStart);
+ INT32 CpsLoadTilesSf2ebbl(UINT8 *Tile, INT32 nStart);
+@@ -143,6 +144,7 @@
+ #define mapper_sfzch		39
+ #define mapper_cps2		40
+ #define mapper_frog		41
++#define mapper_pokon		42
+ extern void SetGfxMapper(INT32 MapperId);
+ extern INT32 GfxRomBankMapper(INT32 Type, INT32 Code);
+ extern void SetCpsBId(INT32 CpsBId, INT32 bStars);
+--- a/src/burn/drv/capcom/cps_config.cpp
++++ b/src/burn/drv/capcom/cps_config.cpp
+@@ -367,6 +367,14 @@
+ 	{ 0                                  ,      0,      0, 0 }
+ };
+ 
++static const struct GfxRange mapper_pokonyan_table[] = {
++	{ GFXTYPE_SPRITES, 0x0000, 0x2fff, 0 },
++	{ GFXTYPE_SCROLL1, 0x7000, 0x7fff, 0 },
++	{ GFXTYPE_SCROLL3, 0x3000, 0x3fff, 0 },
++	{ GFXTYPE_SCROLL2, 0x4000, 0x6fff, 0 },
++	{ 0              ,      0,      0, 0 }
++};
++
+ static const struct GfxRange mapper_PKB10B_table[] = {
+ 	{ GFXTYPE_SCROLL1,                   0x0000, 0x0fff, 0 },
+ 	{ GFXTYPE_SPRITES | GFXTYPE_SCROLL2, 0x1000, 0x5fff, 0 },
+@@ -735,6 +743,15 @@
+ 			return;
+ 		}
+ 		
++		case mapper_pokon: {
++			GfxBankSizes[0] = 0x8000;
++			GfxBankSizes[1] = 0x8000;
++			GfxBankSizes[2] = 0x8000;
++			GfxBankSizes[3] = 0x0000;
++			GfxBankMapper = mapper_pokonyan_table;
++			return;
++		}
++
+ 		case mapper_PKB10B: {
+ 			GfxBankSizes[0] = 0x8000;
+ 			GfxBankSizes[1] = 0x0000;
+--- a/src/dep/generated/driverlist.h
++++ b/src/dep/generated/driverlist.h
+@@ -95,6 +95,7 @@
+ DRV		BurnDrvCpsPang3b3;
+ DRV		BurnDrvCpsPang3j;
+ DRV		BurnDrvCpsPnickj;
++DRV		BurnDrvPokonyan;
+ //		BurnDrvCpsPnicku;		// no comment
+ DRV		BurnDrvCpsQadjr;
+ DRV		BurnDrvCpsQad;
+@@ -345,6 +346,8 @@
+ 	&BurnDrvCpsPang3b2,			// Pang! 3 (bootleg set 2, 950511 Euro)
+ 	&BurnDrvCpsPang3b3,			// Pang! 3 (bootleg set 3, 950601 Euro)
+ 	&BurnDrvCpsPang3j,			// Pang! 3: Kaitou Tachi no Karei na Gogo (950511 Japan)
++	&BurnDrvPokonyan,		// Pokonyan! Balloon (Japan 940322)
++
+ 	&BurnDrvCpsPnickj,			// Pnickies (940608 Japan)
+ //	&BurnDrvCpsPnicku,			// Pnickies (940608 USA) [no comment]
+ 	&BurnDrvCpsQadjr,			// Quiz & Dragons (940921 Japan Resale Ver.)
+--- a/src/burner/libretro/libretro.cpp
++++ b/src/burner/libretro/libretro.cpp
+@@ -1515,15 +1515,36 @@
+    return 0;
+ }
+ 
++void MagicBoxCps1SetRomRevision(bool laterForgottn, bool europeanWillow);
++
++static bool archive_has_program(const ZipEntry *files, int count, uint32_t crc)
++{
++   const int index = find_rom_by_crc(crc, files, count);
++   return index >= 0 && files[index].nLen == 0x20000;
++}
++
++static void select_cps1_rom_revision(const ZipEntry *files, int count)
++{
++   const char *name = BurnDrvGetTextA(DRV_NAME);
++   const bool laterForgottn = strcmp(name, "forgottn") == 0 &&
++      !archive_has_program(files, count, 0x50d7012d) &&
++      archive_has_program(files, count, 0x58210b9e);
++   const bool europeanWillow = strcmp(name, "willow") == 0 &&
++      !(archive_has_program(files, count, 0xd604dbb1) &&
++        archive_has_program(files, count, 0x7a791e77)) &&
++      archive_has_program(files, count, 0x15372aa2) &&
++      archive_has_program(files, count, 0x2e64623b);
++   MagicBoxCps1SetRomRevision(laterForgottn, europeanWillow);
++   if ((laterForgottn || europeanWillow) && log_cb)
++      log_cb(RETRO_LOG_INFO, "[FBA] CPS1 alternate ROM revision: %s\n", name);
++}
++
+ // This code is very confusing. The original code is even more confusing :(
+ static bool open_archive()
+ {
+    memset(g_find_list, 0, sizeof(g_find_list));
+ 
+-   // FBA wants some roms ... Figure out how many.
+-   g_rom_count = 0;
+-   while (!BurnDrvGetRomInfo(&g_find_list[g_rom_count].ri, g_rom_count))
+-      g_rom_count++;
++   MagicBoxCps1SetRomRevision(false, false);
+ 
+    g_find_list_path.clear();
+ 
+@@ -1566,8 +1587,16 @@
+       }
+ 
+       ZipEntry *list = NULL;
+-      int count;
++      int count = 0;
+       ZipGetList(&list, &count);
++      if (z == 0)
++      {
++         if (list && count > 0)
++            select_cps1_rom_revision(list, count);
++         g_rom_count = 0;
++         while (!BurnDrvGetRomInfo(&g_find_list[g_rom_count].ri, g_rom_count))
++            g_rom_count++;
++      }
+ 
+       // Try to map the ROMs FBA wants to ROMs we find inside our pretty archives ...
+       for (unsigned i = 0; i < g_rom_count; i++)

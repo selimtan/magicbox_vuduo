@@ -5,7 +5,7 @@
 #include <cstdint>
 
 namespace MagicBoxGame {
-constexpr uint32_t Magic = 0x4d424731, Version = 4;
+constexpr uint32_t Magic = 0x4d424731, Version = 5;
 constexpr unsigned Width = 512, Height = 512, Buffers = 3;
 constexpr uint32_t Argb32 = 0, Indexed8 = 1;
 struct Frame {
@@ -25,6 +25,7 @@ struct Shared {
     Frame frame[Buffers];
     std::atomic<uint32_t> videoFrames{0}, audioPeak{0};
     std::atomic<uint32_t> audioUnderruns{0}, pcmState{0}, queuedAudioFrames{0};
+    std::atomic<uint32_t> padCount{0}, padInput[2]{}, padEvents{0}, padConnects{0};
 };
 static_assert(std::atomic<uint32_t>::is_always_lock_free,
               "Shared game controls require lock-free 32-bit atomics");

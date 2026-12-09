@@ -1,0 +1,7 @@
+ID = "magicbox"
+NAME = "Magic Box OS"
+VERSION = "2.0.0"
+VERSION_ID = "2.0.0"
+PRETTY_NAME = "Magic Box OS 2.0.0"
+DISTRO_CODENAME = ""
+PR_append = ".magicbox1"

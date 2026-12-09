@@ -21,9 +21,12 @@
 #include <lib/dvb/volume.h>
 #include <lib/dvb_ci/dvbci_ui.h>
 #include <lib/gdi/font.h>
+#include <lib/gdi/epng.h>
 #include <lib/gdi/gfont.h>
+#include <lib/gdi/gmaindc.h>
 #include <lib/gui/emagicbox.h>
 #include <lib/gui/emagicboxgame.h>
+#include <lib/gui/emagicboxgamepad.h>
 #include <lib/gui/emagicboxdrawing.h>
 #include <lib/gui/emagicboxframe.h>
 #include <lib/gui/emagicboximages.h>
@@ -47,6 +50,8 @@
 #include <memory>
 #include <sstream>
 #include <stdexcept>
+#include <string_view>
+#include <thread>
 #include <sys/ioctl.h>
 #include <sys/statvfs.h>
 #include <sys/utsname.h>
@@ -57,6 +62,51 @@ namespace
 eMagicBoxApplication *instance = nullptr;
 using Row = eMagicBoxPanel::Row;
 using Step = MagicBox::PlaybackApproval::Step;
+using PreviewClock = std::chrono::steady_clock;
+constexpr int PreviewFrameMs = 40;
+constexpr pts_t PreviewFramePts = PreviewFrameMs * 90;
+constexpr char GameScanlinesSetting[] = "config.magicbox.games.scanlines";
+
+// MBP1 stores individual JPEG frames from 25 FPS, preceded by their offset
+// into the source MP4. Read only the next frame so browsing stays responsive.
+struct GamePreviewMotion
+{
+	std::ifstream file;
+	std::vector<unsigned char> buffer;
+	unsigned first = 0, count = 0, next = 0;
+
+	bool readWord(unsigned &value)
+	{
+		unsigned char bytes[4];
+		if (!file.read(reinterpret_cast<char *>(bytes), sizeof(bytes)))
+			return false;
+		value = unsigned(bytes[0]) | unsigned(bytes[1]) << 8 |
+				unsigned(bytes[2]) << 16 | unsigned(bytes[3]) << 24;
+		return true;
+	}
+
+	bool open(const std::string &mp4)
+	{
+		auto path = std::filesystem::path(mp4).replace_extension(".mbpv");
+		file.open(path, std::ios::binary);
+		char magic[4];
+		return file.read(magic, sizeof(magic)) && std::string_view(magic, sizeof(magic)) == "MBP1" &&
+			readWord(first) && first <= 30 && readWord(count) && count > 0 && count <= 140;
+	}
+
+	ePtr<gPixmap> decode()
+	{
+		ePtr<gPixmap> frame;
+		unsigned bytes;
+		if (next >= count || !readWord(bytes) || bytes < 4 || bytes > 128 * 1024)
+			return frame;
+		buffer.resize(bytes);
+		++next;
+		if (file.read(reinterpret_cast<char *>(buffer.data()), bytes))
+			loadJPGBuffer(frame, buffer.data(), buffer.size(), eSize(256, 192));
+		return frame;
+	}
+};
 std::string readText(const std::string &path)
 {
 	std::ifstream file(path);
@@ -192,6 +242,12 @@ struct eMagicBoxApplication::State
 	MagicBox::Settings &settings;
 	eMagicBoxHome *home = nullptr;
 	eMagicBoxGame *game = nullptr;
+	MagicBoxPad::Hub pads;
+	eMagicBoxGamepad *gamepadPanel = nullptr;
+	ePtr<eTimer> gamepadTimer = eTimer::create(eApp);
+	std::array<uint32_t,MagicBoxPad::Players> padPrevious{};
+	bool padBlocked = true;
+	std::array<MagicBoxPad::Clock::time_point,4> padRepeat{};
 	int gameNextTab = 6;
 	bool gameStandby = false;
 	eMagicBoxPanel *panel = nullptr;
@@ -206,6 +262,16 @@ struct eMagicBoxApplication::State
 	size_t playlistIndex = 0;
 	ePtr<eNavigation> navigation;
 	ePtr<eConnection> serviceConnection;
+	ePtr<eTimer> gamePreviewTimer = eTimer::create(eApp);
+	ePtr<eTimer> gamePreviewSwitchTimer = eTimer::create(eApp);
+	ePtr<eTimer> gamePreviewMotionTimer = eTimer::create(eApp);
+	std::thread gameMotionWorker;
+	std::shared_ptr<std::atomic<bool>> gameMotionActive;
+	PreviewClock::time_point gameMotionStarted{}, gameNativeReady{}, gameHandoffAt{};
+	pts_t gameHandoffPosition = 0;
+	std::string gamePreviewTarget;
+	unsigned gameMotionFirst = 0;
+	std::atomic<unsigned> gameMotionFrames{0};
 	ePtr<eTimer> playTimer = eTimer::create(eApp), volumeTimer = eTimer::create(eApp),
 				 tkgsTimer = eTimer::create(eApp), avTimer = eTimer::create(eApp);
 	std::function<void()> avRevert;
@@ -223,6 +289,7 @@ struct eMagicBoxApplication::State
 	std::function<void()> pendingAction;
 	bool approvalChangesService = true;
 	std::string playing, connecting, previewOwned, mediaPath, zapPrevious;
+	std::string gamePreview;
 	std::string panelKind;
 	eServiceReference standbyService;
 	bool standby = false, standbyMuted = false;
@@ -320,6 +387,9 @@ eMagicBoxApplication::eMagicBoxApplication(eWidgetDesktop *desktop, MagicBox::Se
 		eSubtitleWidget::setFontStyle(static_cast<eSubtitleWidget::subfont_t>(face), new gFont("Regular", 36),
 									  0, gRGB(0xffffff), gRGB(0U), 2);
 	m->video = new eVideoWidget(child());
+	// eVideoWidget inherits eLabel's opaque style background. When Home is
+	// hidden for a movie, clear a transparent hole for the decoder plane.
+	m->video->setBackgroundColor(gRGB(0xff000000));
 	m->video->setDecoder(0);
 	m->video->setFBSize(size());
 	m->video->setZPosition(0);
@@ -344,6 +414,10 @@ eMagicBoxApplication::eMagicBoxApplication(eWidgetDesktop *desktop, MagicBox::Se
 	m->volume->setZPosition(4);
 	m->volume->hide();
 	m->game = new eMagicBoxGame(child());
+	m->gamepadPanel = new eMagicBoxGamepad(child(),m->pads);
+	m->gamepadPanel->resize(size());m->gamepadPanel->setZPosition(2);
+	m->connections.push_back(m->gamepadTimer->timeout.connect([this](){gamepadTick();}));
+	m->gamepadTimer->start(20);
 	m->game->resize(size()); m->game->setZPosition(3);
 	m->connections.push_back(m->game->closed.connect([this](const std::string &error) {
 		m->volume->hide(); m->volume->resize(eSize(320,65));
@@ -366,6 +440,9 @@ eMagicBoxApplication::eMagicBoxApplication(eWidgetDesktop *desktop, MagicBox::Se
 				revert();
 		}));
 	m->connections.push_back(m->playTimer->timeout.connect([this]() { playApproved(); }));
+	m->connections.push_back(m->gamePreviewTimer->timeout.connect([this]() { loopGamePreview(); }));
+	m->connections.push_back(m->gamePreviewSwitchTimer->timeout.connect([this]() { startGamePreview(); }));
+	m->connections.push_back(m->gamePreviewMotionTimer->timeout.connect([this]() { updateGamePreviewMotion(); }));
 	m->connections.push_back(m->volumeTimer->timeout.connect(
 		[this]()
 		{
@@ -604,6 +681,8 @@ void eMagicBoxApplication::start()
 			json_object_object_add(result.get(), "runtime", json_object_new_string("cpp"));
 			std::unique_ptr<json_object,decltype(&json_object_put)> gameState(json_tokener_parse(m->game->metrics().c_str()),json_object_put);
 			json_object_object_foreach(gameState.get(),gameKey,gameValue) {json_object_object_add(result.get(),gameKey,json_object_get(gameValue));}
+			std::unique_ptr<json_object,decltype(&json_object_put)> padsState(json_tokener_parse(m->gamepadPanel->metrics().c_str()),json_object_put);
+			json_object_object_foreach(padsState.get(),padKey,padValue) {json_object_object_add(result.get(),padKey,json_object_get(padValue));}
 
 			json_object_object_add(result.get(), "timeshift_enabled",
 								   json_object_new_boolean(m->timeshift()));
@@ -624,6 +703,9 @@ void eMagicBoxApplication::start()
 			json_object_object_add(result.get(), "panel_kind", json_object_new_string(m->panelKind.c_str()));
 			json_object_object_add(result.get(), "connecting", json_object_new_boolean(!m->connecting.empty()));
 			json_object_object_add(result.get(), "preview_owned", json_object_new_boolean(!m->previewOwned.empty()));
+			json_object_object_add(result.get(), "game_preview_ready",
+				json_object_new_boolean(!m->gamePreview.empty() && m->ready && !m->home->gamePreviewHeld()));
+			json_object_object_add(result.get(), "game_preview_motion_frames", json_object_new_int64(m->gameMotionFrames.load()));
 			json_object_object_add(result.get(), "media_active", json_object_new_boolean(m->onDemand));
 			json_object_object_add(result.get(), "standby", json_object_new_boolean(m->standby));
 			json_object_object_add(result.get(), "critical_operation", json_object_new_boolean(m->busy()));
@@ -676,9 +758,31 @@ void eMagicBoxApplication::fullscreen(bool enabled)
 		writeProc("/proc/stb/video/zapmode", m->zapPrevious);
 		m->zapPrevious.clear();
 	}
-	m->video->move(enabled ? ePoint(0, 0) : ePoint(603 * size().width() / 1280, 193 * size().height() / 720));
-	m->video->resize(enabled ? size() : eSize(640 * size().width() / 1280, 362 * size().height() / 720));
+	positionVideo();
 	refreshVideo();
+}
+eRect eMagicBoxApplication::videoRect(const eSize &picture) const
+{
+	if (m->fullscreen)
+		return eRect(ePoint(0, 0), size());
+
+	const eSize panel(640, 362);
+	eSize fitted = panel;
+	if (!picture.isEmpty())
+	{
+		const double scale = std::min(double(panel.width()) / picture.width(), double(panel.height()) / picture.height());
+		fitted = picture * scale;
+	}
+	const auto gutter = (panel - fitted) / 2;
+	return eRect((603 + gutter.width()) * size().width() / 1280,
+				 (193 + gutter.height()) * size().height() / 720,
+				 fitted.width() * size().width() / 1280, fitted.height() * size().height() / 720);
+}
+void eMagicBoxApplication::positionVideo(const eSize &picture)
+{
+	const auto rect = videoRect(picture);
+	m->video->move(rect.topLeft());
+	m->video->resize(rect.size());
 }
 void eMagicBoxApplication::refreshVideo()
 {
@@ -692,14 +796,28 @@ void eMagicBoxApplication::refreshVideo()
 		m->mediaOSD->hide();
 	const auto selected = eServiceReference(m->home->getService()).toCompareString();
 	const int tab = m->home->getTab();
+	const bool gamePreview = tab == 6 && m->home->gamePreviewVisible();
 	if (!m->modal &&
-		(m->fullscreen || (m->ready && tab != 2 && tab != 4 && tab != 6 && !selected.empty() && selected == m->playing)))
+		(m->fullscreen || gamePreview ||
+			(m->ready && tab != 2 && tab != 4 && tab != 6 && !selected.empty() && selected == m->playing)))
 		m->video->show();
 	else
 		m->video->hide();
 }
 void eMagicBoxApplication::cancelPreview()
 {
+	m->gamePreviewTimer->stop();
+	m->gamePreviewSwitchTimer->stop();
+	stopGamePreviewMotion();
+	if (!m->gamePreview.empty())
+	{
+		m->gamePreview.clear();
+		m->ready = false;
+		m->video->hide();
+		m->navigation->stopService();
+		positionVideo();
+		m->home->setGamePreviewVisible(false);
+	}
 	// A modal media dialog deactivates Home and cancels its preview timer.
 	// The foreground movie may still be prerolling when the resume prompt
 	// opens; cancelling a preview must not stop that movie's connection.
@@ -716,6 +834,166 @@ void eMagicBoxApplication::cancelPreview()
 	m->connecting.clear();
 	m->previewOwned.clear();
 	refreshVideo();
+}
+void eMagicBoxApplication::requestGamePreview()
+{
+	const auto path = m->home->getGameVideo();
+	if (m->modal || m->standby || m->fullscreen || m->game->active() || m->busy() || m->timeshift())
+		return;
+	if (path.empty())
+	{
+		cancelPreview();
+		const auto snap = m->home->getGameSnap();
+		if (!snap.empty())
+		{
+			ePtr<gPixmap> frame;
+			loadPNG(frame, snap.c_str(), 0, 0);
+			if (frame)
+				m->home->setGamePreviewFrame(frame, videoRect(frame->size()));
+		}
+		return;
+	}
+	if (path == m->gamePreviewTarget || (m->gamePreviewTarget.empty() && path == m->gamePreview))
+		return;
+
+	m->gamePreviewSwitchTimer->stop();
+	stopGamePreviewMotion();
+	if (path == m->gamePreview && m->ready)
+		return;
+
+	m->gamePreviewTarget = path;
+	m->gameMotionStarted = PreviewClock::now();
+	m->gameNativeReady = {};
+	m->gameHandoffAt = {};
+	m->gameHandoffPosition = 0;
+
+	GamePreviewMotion motion;
+	ePtr<gMainDC> display;
+	ePtr<gPixmap> firstFrame;
+	if (!gMainDC::getInstance(display) && motion.open(path))
+		firstFrame = motion.decode();
+	if (!firstFrame)
+	{
+		startGamePreview();
+		return;
+	}
+
+	const auto rect = videoRect(firstFrame->size());
+	const auto started = m->gameMotionStarted;
+	const auto active = std::make_shared<std::atomic<bool>>(true);
+	m->gameMotionActive = active;
+	m->gameMotionFirst = motion.first;
+	m->home->setGamePreviewFrame(firstFrame, rect);
+	++m->gameMotionFrames;
+	try
+	{
+		m->gameMotionWorker = std::thread([this, motion = std::move(motion), display, rect, active, started]() mutable {
+			for (unsigned index = 1; index < motion.count && active->load(); ++index)
+			{
+				auto frame = motion.decode();
+				if (!frame)
+					break;
+				std::this_thread::sleep_until(started + std::chrono::milliseconds(index * PreviewFrameMs));
+				if (!active->load())
+					break;
+				display->presentPreviewFrame(frame, rect, active);
+				++m->gameMotionFrames;
+			}
+		});
+	}
+	catch (const std::system_error &)
+	{
+		stopGamePreviewMotion();
+		m->gamePreviewTarget = path;
+		startGamePreview();
+		return;
+	}
+	m->gamePreviewMotionTimer->start(40, true);
+	// Publish the first moving preview frame before reopening the decoder.
+	m->gamePreviewSwitchTimer->start(40, true);
+}
+void eMagicBoxApplication::stopGamePreviewMotion()
+{
+	m->gamePreviewMotionTimer->stop();
+	m->gamePreviewTarget.clear();
+	if (m->gameMotionActive)
+		m->gameMotionActive->store(false);
+	if (m->gameMotionWorker.joinable())
+		m->gameMotionWorker.join();
+	m->gameMotionActive.reset();
+	m->home->setGamePreviewFrame(nullptr);
+}
+void eMagicBoxApplication::startGamePreview()
+{
+	const auto path = m->gamePreviewTarget;
+	if (path.empty() || path != m->home->getGameVideo())
+		return;
+	if (m->modal || m->standby || m->fullscreen || m->game->active() || m->busy() || m->timeshift())
+	{
+		stopGamePreviewMotion();
+		return;
+	}
+	m->gamePreviewTimer->stop();
+	m->gamePreview.clear();
+	m->navigation->stopService();
+	m->playing.clear();
+	m->connecting.clear();
+	m->previewOwned.clear();
+	m->ready = false;
+	m->home->setPlaybackState(false, "");
+	m->gamePreview = path;
+	m->gamePreviewTimer->start(3500, true);
+	if (m->navigation->playService(eServiceReference(eServiceReference::idServiceMP3, 0, path)))
+		cancelPreview();
+}
+void eMagicBoxApplication::updateGamePreviewMotion()
+{
+	const auto now = PreviewClock::now();
+	const int elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(now - m->gameMotionStarted).count();
+	const unsigned index = elapsed / PreviewFrameMs;
+
+	if (m->ready && m->gamePreview == m->gamePreviewTarget && m->gameNativeReady != PreviewClock::time_point{})
+	{
+		const auto nativeAge = std::chrono::duration_cast<std::chrono::milliseconds>(now - m->gameNativeReady).count();
+		if (nativeAge >= 120)
+		{
+			const auto current = m->service();
+			ePtr<iSeekableService> seek;
+			pts_t position = 0;
+			const bool positioned = current && !current->seek(seek) && seek && !seek->getPlayPosition(position);
+			const pts_t expected = (m->gameMotionFirst + index) * PreviewFramePts;
+			if (m->gameHandoffAt == PreviewClock::time_point{})
+			{
+				if (positioned && position >= expected - 7200)
+				{
+					stopGamePreviewMotion();
+					return;
+				}
+				m->gameHandoffPosition = expected + 18000;
+				if (seek && !seek->seekTo(m->gameHandoffPosition))
+					m->gameHandoffAt = now + std::chrono::milliseconds(200);
+				else
+					m->gameHandoffAt = now + std::chrono::milliseconds(360);
+			}
+			else if ((now >= m->gameHandoffAt && positioned && position >= m->gameHandoffPosition - 7200) ||
+					 nativeAge >= 1450)
+			{
+				stopGamePreviewMotion();
+				return;
+			}
+		}
+	}
+
+	m->gamePreviewMotionTimer->start(40, true);
+}
+void eMagicBoxApplication::loopGamePreview()
+{
+	if (m->gamePreview.empty())
+		return;
+	auto current = m->service();
+	ePtr<iSeekableService> seek;
+	if (!m->ready || !current || current->seek(seek) || !seek || seek->seekTo(0))
+		cancelPreview();
 }
 void eMagicBoxApplication::requestPlayback(bool full, bool preview)
 {
@@ -893,6 +1171,14 @@ void eMagicBoxApplication::playApproved()
 }
 void eMagicBoxApplication::serviceEvent(int event)
 {
+	if (!m->gamePreview.empty() &&
+		(event == iPlayableService::evEOF || event == iPlayableService::evTuneFailed || event == iPlayableService::evEnd))
+	{
+		if (event != iPlayableService::evEOF)
+			m->ready = false;
+		m->gamePreviewTimer->start(0, true);
+		return;
+	}
 	if (event == iPlayableService::evEOF && m->onDemand)
 	{
 		m->savedPosition = m->savedLength;
@@ -920,19 +1206,37 @@ void eMagicBoxApplication::serviceEvent(int event)
 		ePtr<iServiceInformation> info;
 		if (current)
 			current->info(info);
+		const bool wasReady = m->ready;
 		m->ready = (info && info->getInfo(iServiceInformation::sVideoWidth) > 0) ||
 				   (m->onDemand && event == iPlayableService::evGstreamerPlayStarted);
 		if (m->ready)
 		{
+			if (!m->gamePreview.empty() && !wasReady)
+				m->gamePreviewTimer->stop();
 			m->connecting.clear();
 			m->previewOwned.clear();
 		}
-		m->home->setPlaybackState(m->ready, m->ready ? "" : "Yayın bekleniyor.");
+		if (m->gamePreview.empty())
+			m->home->setPlaybackState(m->ready, m->ready ? "" : "Yayın bekleniyor.");
+		else if (m->ready && info)
+		{
+			positionVideo(eSize(info->getInfo(iServiceInformation::sVideoWidth),
+								info->getInfo(iServiceInformation::sVideoHeight)));
+			m->home->setGamePreviewVisible(true);
+			if (!wasReady && m->gamePreview == m->gamePreviewTarget)
+			{
+				if (m->gameMotionActive)
+					m->gameNativeReady = PreviewClock::now();
+				else
+					m->gamePreviewTarget.clear();
+			}
+		}
 		refreshVideo();
 	}
 }
 void eMagicBoxApplication::closePanel()
 {
+	m->gamepadPanel->dismiss();
 	m->panel->hide();
 	m->modal = false;
 	m->panelKind.clear();
@@ -970,7 +1274,7 @@ void eMagicBoxApplication::rootSettings()
 	auto array = json_object_new_array();
 	for (const auto &label : {"Türksat TKGS", "IPTV hesabı", "Nostalji TV hesabı", "Ses ve görüntü",
 							  "Cihaz bilgileri", "Ebeveyn kontrolü", "Ağ", "Kayıtlar", "Yazılım güncelleme",
-							  "İmajlar ve yedekleme", "Bekleme / yeniden başlat", "Ortak arayüz (CI)"})
+							  "İmajlar ve yedekleme", "Bekleme / yeniden başlat", "Ortak arayüz (CI)", "Gamepad Settings"})
 		json_object_array_add(array, json_object_new_string(label));
 	m->home->setSettings(json_object_to_json_string_ext(array, JSON_C_TO_STRING_PLAIN));
 	json_object_put(array);
@@ -1034,6 +1338,12 @@ void eMagicBoxApplication::settingsPage(int index)
 	case 11:
 		commonInterface();
 		break;
+	case 12:
+		gamepadSettings();
+		break;
+	case 13:
+		gamesSettings();
+		break;
 	default:
 		break;
 	}
@@ -1085,6 +1395,12 @@ void eMagicBoxApplication::requested(int action)
 	case 15:
 		game(m->home->getGroup(),m->home->getService());
 		break;
+	case 16:
+		openSettings(13);
+		break;
+	case 17:
+		requestGamePreview();
+		break;
 	case 14:
 		m->approval.tabChanged(m->home->getTab());
 		m->pendingAction = {};
@@ -1093,14 +1409,65 @@ void eMagicBoxApplication::requested(int action)
 		break;
 	}
 }
+void eMagicBoxApplication::gamesSettings()
+{
+	cancelPreview();
+	m->modal = true;
+	m->panelKind = "games-settings";
+	m->home->setActive(false);
+	auto scanlines = action("Scanlines", GameScanlinesSetting);
+	scanlines.value = m->settings.boolean(GameScanlinesSetting) ? "Açık" : "Kapalı";
+	m->panel->setPage("Games  ›  Settings", {std::move(scanlines), action("Gamepad Options", "gamepad")}, "");
+	m->panel->accepted = {};
+	m->panel->cancelled = [this]() { closePanel(); };
+	m->panel->selected = [this](int index)
+	{
+		if (index == 1)
+		{
+			gamepadSettings(true);
+			return;
+		}
+		const bool enabled = m->settings.boolean(GameScanlinesSetting);
+		m->settings.update({{GameScanlinesSetting, enabled ? "False" : "True"}});
+		gamesSettings();
+	};
+	m->panel->show();
+	refreshVideo();
+}
+void eMagicBoxApplication::gamepadSettings(bool fromGames) {
+	cancelPreview();m->modal=true;m->panelKind="gamepad-settings";
+	m->gamepadPanel->closed = [this, fromGames]() { if (fromGames) gamesSettings(); else closePanel(); };
+	m->home->setActive(false);m->panel->hide();m->gamepadPanel->open(fromGames);refreshVideo();
+}
+void eMagicBoxApplication::gamepadTick() {
+	if(m->game->active()||m->standby){m->pads.close();m->padPrevious={};m->padRepeat={};m->padBlocked=true;return;}
+	m->pads.poll();
+	if(m->gamepadPanel->isVisible()){m->gamepadPanel->tick();m->padPrevious={};m->padRepeat={};m->padBlocked=true;return;}
+	if(m->home->getTab()!=6 && m->home->getTab()!=4)return;
+	const auto mask=m->pads.mask(0),pressed=mask&~m->padPrevious[0];
+	if(m->padBlocked){m->padPrevious[0]=mask;if(!mask)m->padBlocked=false;return;}
+	m->padPrevious[0]=mask;
+	const auto now=MagicBoxPad::Clock::now();
+	for(unsigned n=0;n<4;++n) {
+		const unsigned bit=MagicBoxPad::Up+n;
+		if(!(mask&(1U<<bit))){m->padRepeat[n]={};continue;}
+		if((pressed&(1U<<bit))||now>=m->padRepeat[n]) {
+			m->padRepeat[n]=now+std::chrono::milliseconds((pressed&(1U<<bit))?400:120);
+			key(n==0?KEY_UP:n==1?KEY_DOWN:n==2?KEY_LEFT:KEY_RIGHT,0);
+		}
+	}
+	if(pressed&((1U<<MagicBoxPad::A)|(1U<<MagicBoxPad::Start)))key(KEY_OK,0);
+	else if(pressed&((1U<<MagicBoxPad::B)|(1U<<MagicBoxPad::Back)))key(KEY_EXIT,0);
+}
 void eMagicBoxApplication::game(const std::string &core,const std::string &path) {
 	if(m->busy()||m->recordings()||m->recorder->dueSoon()||m->timeshift()) {
 		m->home->showMessage("Oyun açmadan önce kayıt / zaman kaydırma işlemini tamamlayın.");return;
 	}
 	m->approval.cancel();m->pendingAction={};m->playTimer->stop();
+	m->home->setActive(false);
 	if(m->onDemand)stopMedia();
 	m->navigation->stopService();m->playing.clear();m->connecting.clear();m->previewOwned.clear();m->ready=false;
-	fullscreen(false);m->home->setActive(false);m->video->hide();
+	fullscreen(false);m->video->hide();
 	std::string save;
 	struct stat disk{},parent{};
 	if(!stat("/media/hdd",&disk)&&!stat("/media",&parent)&&disk.st_dev!=parent.st_dev) {
@@ -1108,8 +1475,10 @@ void eMagicBoxApplication::game(const std::string &core,const std::string &path)
 		if(!error)save="/media/hdd/games/saves";
 	}
 	m->gameNextTab=6;m->gameStandby=false;
+	m->pads.close();m->padPrevious={};m->padRepeat={};
 	try {
-		m->game->start(core,path,save);m->home->hide();
+		m->game->start(core, path, save, m->settings.boolean(GameScanlinesSetting));
+		m->home->hide();
 		const auto screen=m->game->size();
 		m->volume->resize(eSize(320*screen.width()/size().width(),65*screen.height()/size().height()));
 		m->volume->move(ePoint((screen.width()-m->volume->size().width())/2,screen.height()-120*screen.height()/size().height()));
@@ -1662,6 +2031,8 @@ bool eMagicBoxApplication::key(int code, int flags)
 }
 bool eMagicBoxApplication::dispatchKey(int code, int flags)
 {
+	if(m->gamepadPanel->isVisible() && code!=KEY_VOLUMEUP && code!=KEY_VOLUMEDOWN && code!=KEY_MUTE && code!=KEY_POWER)
+		return m->gamepadPanel->key(code,flags);
 	if(m->game && m->game->active() && code!=KEY_VOLUMEUP && code!=KEY_VOLUMEDOWN && code!=KEY_MUTE) {
 		if(!(flags&eRCKey::flagBreak)) {
 			if(code==KEY_POWER){m->gameStandby=true;m->game->stop();return true;}

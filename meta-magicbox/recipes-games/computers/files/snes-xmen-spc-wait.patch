@@ -1,0 +1,101 @@
+--- a/source/cpuops.c
++++ b/source/cpuops.c
+@@ -4367,6 +4367,53 @@
+    } while (++steps < 8 && CPU.PC == start && mbDraculaCanContinue());
+ }
+ 
++unsigned mbXmenApuPolls;
++
++static INLINE bool mbXmenReady(void)
++{
++   if (CPU.Cycles >= CPU.NextEvent || !ICPU.CPUExecuting)
++      return false;
++#ifdef LAGFIX
++   if (finishedFrame)
++      return false;
++#endif
++   if (CPU.Flags && !(CPU.Flags == IRQ_PENDING_FLAG && CheckFlag(IRQ) && CPU.IRQCycleCount == 1))
++      return false;
++   APU_EXECUTE();
++   return !CPU.Flags || (CPU.Flags == IRQ_PENDING_FLAG && CheckFlag(IRQ) && CPU.IRQCycleCount == 1);
++}
++
++#define MB_XMEN_STEP(op) do { \
++   MB_DRACULA_OP(op); \
++   if (!mbXmenReady()) return; \
++} while (0)
++
++static INLINE void mbXmenApuWait(uint8_t *start, uint8_t *subroutine, uint8_t *noReply)
++{
++   unsigned rounds = 0;
++   do
++   {
++      MB_XMEN_STEP(Op48M1);
++      MB_XMEN_STEP(Op22);
++      if (CPU.PC != subroutine) return;
++      MB_XMEN_STEP(Op08);
++      MB_XMEN_STEP(OpE2);
++      MB_XMEN_STEP(OpAFM1);
++      MB_XMEN_STEP(OpCDM1);
++      MB_XMEN_STEP(OpD0);
++      if (CPU.PC != noReply) return;
++      MB_XMEN_STEP(Op28);
++      MB_XMEN_STEP(Op38);
++      MB_XMEN_STEP(Op6B);
++      if (CPU.PC != start + 5 || ICPU.S9xOpcodes != S9xOpcodesM1X0) return;
++      MB_XMEN_STEP(Op68M1);
++      MB_XMEN_STEP(OpC5M1);
++      MB_DRACULA_OP(OpF0);
++      ++mbXmenApuPolls;
++   } while (++rounds < 8 && CPU.PC == start && mbXmenReady());
++}
++#undef MB_XMEN_STEP
++
+ #undef MB_DRACULA_OP
+ 
+ #include "cpuexec.c"
+--- a/source/cpuexec.c
++++ b/source/cpuexec.c
+@@ -324,6 +324,17 @@
+       {0xe25, {0xcd, 0x40, 0x21, 0xd0, 0xfb}, PollCompareNotEqual},
+       {0xb03, {0xcd, 0x40, 0x21, 0xd0, 0xfb}, PollCompareNotEqual},
+    };
++   static const uint8_t xmenPoll[] = {0x48,0x22,0x54,0x8b,2,0x68,0xc5,0x0c,0xf0,0xf6};
++   static const uint8_t xmenApu[] = {0x08,0xe2,0x30,0xaf,0xc4,0x1f,0,0xcd,0x40,0x21,0xd0,0x36};
++   static const uint8_t xmenNoReply[] = {0x28,0x38,0x6b};
++   uint8_t *const xmenWait = Memory.ROM + 0x115b0;
++   uint8_t *const xmenSound = Memory.ROM + 0x10b54;
++   uint8_t *const xmenReturn = Memory.ROM + 0x10b96;
++   const bool xmen = !Settings.PAL && Memory.CalculatedSize == 0x100000 &&
++      !memcmp(Memory.ROM + 0x7fc0, "X-MEN", 5) &&
++      !memcmp(xmenWait, xmenPoll, sizeof(xmenPoll)) &&
++      !memcmp(xmenSound, xmenApu, sizeof(xmenApu)) &&
++      !memcmp(xmenReturn, xmenNoReply, sizeof(xmenNoReply));
+    struct { uint8_t *start; enum MBPollingOperation op; } active[3];
+    unsigned active_count = 0;
+    unsigned index;
+@@ -387,6 +398,8 @@
+ 
+          if (dracula && ICPU.S9xOpcodes == S9xOpcodesM0X0 && CPU.PC == idle)
+             mbDraculaIdle();
++         else if (xmen && ICPU.S9xOpcodes == S9xOpcodesM1X0 && CPU.PC == xmenWait)
++            mbXmenApuWait(xmenWait, xmenSound, xmenReturn);
+          else if (dracula && ICPU.S9xOpcodes == S9xOpcodesM0X0 && CPU.PC == countdown)
+             mbDraculaCountdown(countdown);
+          else
+--- a/libretro.c
++++ b/libretro.c
+@@ -473,10 +473,13 @@
+ extern unsigned mbDraculaDispatches;
+ extern unsigned mbArcadePollDispatches;
+ 
++extern unsigned mbXmenApuPolls;
++
+ void retro_deinit(void)
+ {
+    fprintf(stderr, "SNES_DRACULA_DISPATCHES %u\n", mbDraculaDispatches);
+    fprintf(stderr, "SNES_ARCADE_POLL_DISPATCHES %u\n", mbArcadePollDispatches);
++   fprintf(stderr, "SNES_XMEN_APU_POLLS %u\n", mbXmenApuPolls);
+    mbFinishRaster();
+    mbReportFixedPalette();
+    if (Settings.SPC7110)

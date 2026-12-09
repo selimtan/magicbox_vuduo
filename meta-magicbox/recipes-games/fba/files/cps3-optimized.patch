@@ -1,0 +1,261 @@
+Subject: [PATCH] Add the native CPS III board build
+Upstream-Status: Inappropriate [receiver storage constraints]
+
+--- a/src/burn/drv/cps3/d_cps3.cpp
++++ b/src/burn/drv/cps3/d_cps3.cpp
+@@ -226,7 +226,7 @@
+ // -----------------------------------------------
+ static struct BurnRomInfo sfiiiRomDesc[] = {
+ 
+-	{ "sfiii_usa.29f400.u2",			0x080000, 0xfb172a8e, BRF_ESS | BRF_BIOS },	// SH-2 Bios
++	{ "sfiii_euro.29f400.u2",			0x080000, 0x27699ddc, BRF_ESS | BRF_BIOS },	// SH-2 Bios
+ 
+ #if !defined ROM_VERIFY
+ 	SFIII_970204_FLASH
+@@ -1168,10 +1168,10 @@
+ 
+ struct BurnDriver BurnDrvSfiii = {
+ 	"sfiii", NULL, NULL, NULL, "1997",
+-	"Street Fighter III: New Generation (USA 970204)\0", NULL, "Capcom", "CPS-3",
++	"Street Fighter III: New Generation (Euro 970204)\0", NULL, "Capcom", "CPS-3",
+ 	NULL, NULL, NULL, NULL,
+ 	BDF_GAME_WORKING | BDF_16BIT_ONLY, 2, HARDWARE_CAPCOM_CPS3, GBF_VSFIGHT, FBF_SF,
+-	NULL, sfiiiRomInfo, sfiiiRomName, NULL, NULL, cps3InputInfo, sfiiiusaDIPInfo,
++	NULL, sfiiiRomInfo, sfiiiRomName, NULL, NULL, cps3InputInfo, euroDIPInfo,
+ 	sfiiiInit, cps3Exit, cps3Frame, NULL, cps3Scan, &cps3_palette_change, 0x40000,
+ 	384, 224, 4, 3
+ };
+--- a/src/burner/libretro/libretro.cpp
++++ b/src/burner/libretro/libretro.cpp
+@@ -982,6 +982,8 @@
+    return BurnRecalcPal();
+ }
+ 
++static unsigned int HighCol16(int r, int g, int b, int i);
++
+ static bool fba_init(unsigned driver, const char *game_zip_name)
+ {
+    nBurnDrvActive = driver;
+@@ -1000,7 +1002,12 @@
+ 
+    InpDIPSWInit();
+ 
+-   BurnDrvInit();
++   BurnHighCol = HighCol16;
++   if (BurnDrvInit() != 0)
++   {
++      InputDeInit();
++      return false;
++   }
+ 
+    char input[128];
+    snprintf (input, sizeof(input), "%s%c%s.fs", g_save_dir, slash, BurnDrvGetTextA(DRV_NAME));
+@@ -1179,7 +1186,8 @@
+ 
+       BurnDrvGetFullSize(&width, &height);
+ 
+-      g_fba_frame = (uint32_t*)malloc(width * height * sizeof(uint32_t));
++      g_fba_frame = (uint32_t*)malloc(496 * 224 * sizeof(uint32_t));
++      if (!g_fba_frame) goto error;
+ 
+       return true;
+    }
+--- a/src/burn/drv/cps3/cps3run.cpp
++++ b/src/burn/drv/cps3/cps3run.cpp
+@@ -19,13 +19,58 @@
+ 
+ #include "cps3.h"
+ #include "sh2_intf.h"
++#include <errno.h>
++#include <fcntl.h>
++#include <initializer_list>
++#include <stdint.h>
++#include <sys/mman.h>
++#include <unistd.h>
++
++extern char g_save_dir[];
++extern char g_rom_dir[];
++static size_t cps3_ram_size;
++static size_t cps3_flash_size;
++static UINT8 *mappedFlash;
++
++static UINT8 *Cps3MapFlash(size_t length)
++{
++	// Let Linux select the file mapping address and cache alignment.
++	char path[1200];
++	for (const char *directory : {g_save_dir, g_rom_dir}) {
++		if (!directory[0] || strncmp(directory, "/tmp", 4) == 0) continue;
++		if (snprintf(path, sizeof(path), "%s/.cps3-flash-XXXXXX", directory) >= (int)sizeof(path)) continue;
++		int fd = mkstemp(path);
++		if (fd < 0) {
++			fprintf(stderr, "CPS III: scratch file creation failed (%d).\n", errno);
++			continue;
++		}
++		unlink(path);
++		int allocation = posix_fallocate(fd, 0, length);
++		void *flash = MAP_FAILED;
++		if (!allocation) {
++			flash = mmap(NULL, length, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
++			if (flash == MAP_FAILED) allocation = errno;
++		}
++		close(fd);
++		if (flash != MAP_FAILED) return (UINT8 *)flash;
++		fprintf(stderr, "CPS III: disk-backed flash allocation failed (%d).\n", allocation);
++	}
++	return NULL;
++}
+ 
+ #define	BE_GFX		1
+ //#define	FAST_BOOT	1
+ #define SPEED_HACK	1		// Default should be 1, if not FPS would drop.
+ 
+-static UINT8 *Mem = NULL, *MemEnd = NULL;
+-static UINT8 *RamStart, *RamEnd;
++static UINT8 *Mem = NULL;
++
++static INT32 Cps3ReleaseMemory()
++{
++	if (mappedFlash) munmap(mappedFlash, cps3_flash_size);
++	if (Mem) munmap(Mem, cps3_ram_size);
++	mappedFlash = Mem = NULL;
++	return 1;
++}
+ 
+ static UINT8 *RomBios;
+ static UINT8 *RomGame;
+@@ -462,22 +507,13 @@
+ 	}
+ }
+ 
+-static INT32 MemIndex()
+-{
+-	UINT8 *Next; Next = Mem;
+-	RomBios 	= Next; Next += 0x0080000;
+-
+-	RomUser		= Next; Next += cps3_data_rom_size;	// 0x5000000;
+-	
+-	RamStart	= Next;
+-	
+-	RomGame 	= Next; Next += 0x1000000;
+-	RomGame_D 	= Next; Next += 0x1000000;
+-	
+-	RamC000		= Next; Next += 0x0000400;
+-	RamC000_D	= Next; Next += 0x0000400;
+-
+-	RamMain		= Next; Next += 0x0080000;
++static size_t MemIndex()
++{
++	uintptr_t Next = (uintptr_t)Mem;
++	RamC000		= (UINT8 *)Next; Next += 0x0000400;
++	RamC000_D	= (UINT8 *)Next; Next += 0x0000400;
++
++	RamMain		= (UINT8 *)Next; Next += 0x0080000;
+ 
+ 	RamPal		= (UINT16 *) Next; Next += 0x0020000 * sizeof(UINT16);
+ 	RamSpr		= (UINT32 *) Next; Next += 0x0020000 * sizeof(UINT32);
+@@ -487,15 +523,13 @@
+ 	
+ 	RamVReg		= (UINT32 *) Next; Next += 0x0000040 * sizeof(UINT32);
+ 	
+-	EEPROM		= (UINT16 *) Next; Next += 0x0000100 * sizeof(UINT16);
+-	
+-	RamEnd		= Next;
++	EEPROM		= (UINT16 *) Next; Next += 0x0000200 * sizeof(UINT16);
+ 	
+ 	Cps3CurPal		= (UINT16 *) Next; Next += 0x020001 * sizeof(UINT16); // iq_132 - layer disable
++	Next = (Next + 3) & ~(uintptr_t)3;
+ 	RamScreen	= (UINT32 *) Next; Next += (512 * 2) * (224 * 2 + 32) * sizeof(UINT32);
+ 	
+-	MemEnd		= Next;
+-	return 0;
++	return Next - (uintptr_t)Mem;
+ }
+ 
+ UINT8 __fastcall cps3ReadByte(UINT32 addr)
+@@ -1091,19 +1125,32 @@
+ 	// CHD games 
+ 	if (cps3_data_rom_size == 0) cps3_data_rom_size = 0x5000000;	
+ 	
+-	Mem = NULL;
++	// Flash dominates the memory footprint. Keep it reclaimable on disk
++	// and allocate the board's much smaller working memory separately.
++	cps3_flash_size = 0x2080000 + cps3_data_rom_size;
++	mappedFlash = Cps3MapFlash(cps3_flash_size);
++	if (!mappedFlash) return 1;
++	RomBios = mappedFlash;
++	RomUser = RomBios + 0x80000;
++	RomGame = RomUser + cps3_data_rom_size;
++	RomGame_D = RomGame + 0x1000000;
++
++	cps3_ram_size = MemIndex();
++	void *ram = mmap(NULL, cps3_ram_size, PROT_READ | PROT_WRITE,
++		MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
++	if (ram == MAP_FAILED) {
++		fprintf(stderr, "CPS III: board RAM allocation failed (%d).\n", errno);
++		return Cps3ReleaseMemory();
++	}
++	Mem = (UINT8 *)ram;
+ 	MemIndex();
+-	INT32 nLen = MemEnd - (UINT8 *)0;
+-	if ((Mem = (UINT8 *)BurnMalloc(nLen)) == NULL) return 1;
+-	memset(Mem, 0, nLen);										// blank all memory
+-	MemIndex();	
+ 	
+ 	// load and decode bios roms
+ 	ii = 0; offset = 0;
+ 	while (BurnDrvGetRomInfo(&pri, ii) == 0) {
+ 		if (pri.nType & BRF_BIOS) {
+ 			nRet = BurnLoadRom(RomBios + offset, ii, 1); 
+-			if (nRet != 0) return 1;
++			if (nRet != 0) return Cps3ReleaseMemory();
+ 			offset += pri.nLen;
+ 		}
+ 		ii++;
+@@ -1118,10 +1165,10 @@
+ 	ii = 0;	offset = 0;
+ 	while (BurnDrvGetRomInfo(&pri, ii) == 0) {
+ 		if (pri.nType & BRF_PRG) {
+-			nRet = BurnLoadRom(RomGame + offset + 0, ii + 0, 4); if (nRet != 0) return 1;
+-			nRet = BurnLoadRom(RomGame + offset + 1, ii + 1, 4); if (nRet != 0) return 1;
+-			nRet = BurnLoadRom(RomGame + offset + 2, ii + 2, 4); if (nRet != 0) return 1;
+-			nRet = BurnLoadRom(RomGame + offset + 3, ii + 3, 4); if (nRet != 0) return 1;
++			nRet = BurnLoadRom(RomGame + offset + 0, ii + 0, 4); if (nRet != 0) return Cps3ReleaseMemory();
++			nRet = BurnLoadRom(RomGame + offset + 1, ii + 1, 4); if (nRet != 0) return Cps3ReleaseMemory();
++			nRet = BurnLoadRom(RomGame + offset + 2, ii + 2, 4); if (nRet != 0) return Cps3ReleaseMemory();
++			nRet = BurnLoadRom(RomGame + offset + 3, ii + 3, 4); if (nRet != 0) return Cps3ReleaseMemory();
+ 			offset += pri.nLen * 4;
+ 			ii += 4;
+ 		} else {
+@@ -1137,8 +1184,8 @@
+ 	ii = 0;	offset = 0;
+ 	while (BurnDrvGetRomInfo(&pri, ii) == 0) {
+ 		if (pri.nType & (BRF_GRA | BRF_SND)) {
+-			BurnLoadRom(RomUser + offset + 0, ii + 0, 2);
+-			BurnLoadRom(RomUser + offset + 1, ii + 1, 2);
++			if (BurnLoadRom(RomUser + offset + 0, ii + 0, 2) ||
++			    BurnLoadRom(RomUser + offset + 1, ii + 1, 2)) return Cps3ReleaseMemory();
+ 			offset += pri.nLen * 2;
+ 			ii += 2;
+ 		} else {
+@@ -1247,7 +1294,7 @@
+ {
+ 	Sh2Exit();
+ 	
+-	BurnFree(Mem);
++	Cps3ReleaseMemory();
+ 
+ 	cps3SndExit();	
+ 	
+--- /dev/null
++++ b/magicbox-cps3-compat.cpp
+@@ -0,0 +1,10 @@
++#include "burnint.h"
++
++// These optional features have no board implementation in the CPS III build.
++unsigned char NeoSystem = 0;
++INT32 EnableHiscores = 0;
++
++void HiscoreInit() {}
++void HiscoreApply() {}
++void HiscoreReset() {}
++void HiscoreExit() {}

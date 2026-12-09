@@ -1,0 +1,204 @@
+--- a/source/cpuops.c
++++ b/source/cpuops.c
+@@ -4367,6 +4367,44 @@
+    } while (++steps < 8 && CPU.PC == start && mbDraculaCanContinue());
+ }
+ 
++unsigned mbThemeRamWaits, mbThemeApuWaits;
++
++static INLINE void mbThemeRamWait(uint8_t *start)
++{
++   unsigned loops = 0;
++   do
++   {
++      MB_DRACULA_OP(OpADM1);
++      if (!mbDraculaCanContinue()) return;
++      MB_DRACULA_OP(OpF0);
++      ++mbThemeRamWaits;
++   } while (++loops < 8 && CPU.PC == start && mbDraculaCanContinue());
++}
++
++#define MB_THEME_STEP(op) do { \
++   MB_DRACULA_OP(op); \
++   if (!mbDraculaCanContinue()) return; \
++} while (0)
++
++static INLINE void mbThemeApuWait(uint8_t *start)
++{
++   unsigned loops = 0;
++   do
++   {
++      ++mbThemeApuWaits;
++      MB_THEME_STEP(OpC6M1);
++      MB_THEME_STEP(OpD0);
++      if (CPU.PC != start + 12) return;
++      MB_THEME_STEP(OpCFM1);
++      MB_THEME_STEP(OpD0);
++      if (CPU.PC == start) continue;
++      if (CPU.PC != start + 18) return;
++      MB_THEME_STEP(OpCFM1);
++      MB_DRACULA_OP(OpD0);
++   } while (++loops < 8 && CPU.PC == start && mbDraculaCanContinue());
++}
++#undef MB_THEME_STEP
++
+ #undef MB_DRACULA_OP
+ 
+ #include "cpuexec.c"
+--- a/source/cpuexec.c
++++ b/source/cpuexec.c
+@@ -324,6 +324,17 @@
+       {0xe25, {0xcd, 0x40, 0x21, 0xd0, 0xfb}, PollCompareNotEqual},
+       {0xb03, {0xcd, 0x40, 0x21, 0xd0, 0xfb}, PollCompareNotEqual},
+    };
++   static const uint8_t themeRamCode[] = {0xad,0x4f,7,0xf0,0xfb,0xc2,0x30};
++   static const uint8_t themeApuCode[] = {0xc6,0x13,0xd0,8,0xc6,0x14,0xd0,4,0xa5,0x15,0x80,0xdf,
++      0xcf,0x41,0x21,0,0xd0,0xee,0xcf,0x41,0x21,0,0xd0,0xe8};
++   uint8_t *const themeRamFirst = Memory.ROM + 0xdbcf;
++   uint8_t *const themeRamSecond = Memory.ROM + 0x60c5b;
++   uint8_t *const themeApu = Memory.ROM + 0x7025e;
++   const bool theme = Settings.PAL && Memory.CalculatedSize == 0x100000 &&
++      !memcmp(Memory.ROM + 0x7fc0, "THEME PARK", 10) &&
++      !memcmp(themeRamFirst, themeRamCode, sizeof(themeRamCode)) &&
++      !memcmp(themeRamSecond, themeRamCode, sizeof(themeRamCode)) &&
++      !memcmp(themeApu, themeApuCode, sizeof(themeApuCode));
+    struct { uint8_t *start; enum MBPollingOperation op; } active[3];
+    unsigned active_count = 0;
+    unsigned index;
+@@ -387,6 +398,11 @@
+ 
+          if (dracula && ICPU.S9xOpcodes == S9xOpcodesM0X0 && CPU.PC == idle)
+             mbDraculaIdle();
++         else if (theme && ICPU.S9xOpcodes == S9xOpcodesM1X1 && CPU.PC == themeApu)
++            mbThemeApuWait(themeApu);
++         else if (theme && ((ICPU.S9xOpcodes == S9xOpcodesM1X1 && CPU.PC == themeRamFirst) ||
++                            (ICPU.S9xOpcodes == S9xOpcodesM1X0 && CPU.PC == themeRamSecond)))
++            mbThemeRamWait(CPU.PC);
+          else if (dracula && ICPU.S9xOpcodes == S9xOpcodesM0X0 && CPU.PC == countdown)
+             mbDraculaCountdown(countdown);
+          else
+--- a/libretro.c
++++ b/libretro.c
+@@ -473,11 +473,18 @@
+ extern unsigned mbDraculaDispatches;
+ extern unsigned mbArcadePollDispatches;
+ 
++extern unsigned mbThemeRamWaits, mbThemeApuWaits;
++
++extern unsigned mbMainMode2Unshifted, mbWorkerMode2Unshifted;
++
+ void retro_deinit(void)
+ {
+    fprintf(stderr, "SNES_DRACULA_DISPATCHES %u\n", mbDraculaDispatches);
+    fprintf(stderr, "SNES_ARCADE_POLL_DISPATCHES %u\n", mbArcadePollDispatches);
++   fprintf(stderr, "SNES_THEME_PARK_POLLS %u %u\n", mbThemeRamWaits, mbThemeApuWaits);
+    mbFinishRaster();
++   fprintf(stderr, "SNES_MODE2_UNSHIFTED %u %u\n",
++           mbMainMode2Unshifted, mbWorkerMode2Unshifted);
+    mbReportFixedPalette();
+    if (Settings.SPC7110)
+       Del7110Gfx();
+--- a/source/gfx.c
++++ b/source/gfx.c
+@@ -1723,6 +1723,37 @@
+    GFX.PPL = IPPU.DoubleHeightPixels ? GFX.PPLx2 : (GFX.PPLx2 >> 1);
+ }
+ 
++unsigned mbMainMode2Unshifted;
++
++static bool mbMode2Unshifted(unsigned bg)
++{
++   const uint16_t *const top = (const uint16_t *)(Memory.VRAM + (PPU.BG[2].SCBase << 1));
++   const unsigned right = PPU.BG[2].SCSize & 1 ? 1024 : 0;
++   const unsigned bottom = PPU.BG[2].SCSize & 2 ? right + 1024 : 0;
++   const unsigned enable = 1U << (13 + bg);
++   uint32_t seen[2] = {0, 0};
++   unsigned y;
++   for (y = GFX.StartY; y <= GFX.EndY; ++y)
++   {
++      const unsigned row = ((LineData[y].BG[2].VOffset - 1U) >> 3) & 63;
++      const unsigned lower = row >> 5;
++      const uint32_t bit = (uint32_t)1 << (row & 31);
++      if (seen[lower] & bit) continue;
++      seen[lower] |= bit;
++      const unsigned thisScreen = lower ? bottom : 0;
++      const unsigned following = (row & 31) == 31 ? (lower ? 0 : bottom) : thisScreen;
++      const uint16_t *const h = top + thisScreen + (row & 31) * 32;
++      const uint16_t *const v = top + following + ((row + 1) & 31) * 32;
++      unsigned x;
++      for (x = 0; x < 32; ++x)
++         if ((READ_2BYTES(h + x) | READ_2BYTES(h + right + x) |
++              READ_2BYTES(v + x) | READ_2BYTES(v + right + x)) & enable)
++            return false;
++   }
++   ++mbMainMode2Unshifted;
++   return true;
++}
++
+ static void DrawBackground(uint32_t BGMode, uint32_t bg, uint8_t Z1, uint8_t Z2)
+ {
+    uint32_t Tile;
+@@ -1757,6 +1788,11 @@
+    switch (BGMode)
+    {
+       case 2:
++         if (BG.TileSize == 8 && !IPPU.HalfWidthPixels && !IPPU.DoubleHeightPixels &&
++             !GFX.pCurrentClip->Count[bg] && PPU.BG[2].SCBase <= 0x7000 && mbMode2Unshifted(bg))
++            break;
++         DrawBackgroundOffset(BGMode, bg, Z1, Z2);
++         return;
+       case 4: /* Used by Puzzle Bobble */
+          DrawBackgroundOffset(BGMode, bg, Z1, Z2);
+          return;
+--- a/source/magicbox-raster-worker.c
++++ b/source/magicbox-raster-worker.c
+@@ -2486,6 +2486,37 @@
+    GFX.PPL = IPPU.DoubleHeightPixels ? GFX.PPLx2 : (GFX.PPLx2 >> 1);
+ }
+ 
++unsigned mbWorkerMode2Unshifted;
++
++static bool mbMode2Unshifted(unsigned bg)
++{
++   const uint16_t *const top = (const uint16_t *)(Memory.VRAM + (PPU.BG[2].SCBase << 1));
++   const unsigned right = PPU.BG[2].SCSize & 1 ? 1024 : 0;
++   const unsigned bottom = PPU.BG[2].SCSize & 2 ? right + 1024 : 0;
++   const unsigned enable = 1U << (13 + bg);
++   uint32_t seen[2] = {0, 0};
++   unsigned y;
++   for (y = GFX.StartY; y <= GFX.EndY; ++y)
++   {
++      const unsigned row = ((LineData[y].BG[2].VOffset - 1U) >> 3) & 63;
++      const unsigned lower = row >> 5;
++      const uint32_t bit = (uint32_t)1 << (row & 31);
++      if (seen[lower] & bit) continue;
++      seen[lower] |= bit;
++      const unsigned thisScreen = lower ? bottom : 0;
++      const unsigned following = (row & 31) == 31 ? (lower ? 0 : bottom) : thisScreen;
++      const uint16_t *const h = top + thisScreen + (row & 31) * 32;
++      const uint16_t *const v = top + following + ((row + 1) & 31) * 32;
++      unsigned x;
++      for (x = 0; x < 32; ++x)
++         if ((READ_2BYTES(h + x) | READ_2BYTES(h + right + x) |
++              READ_2BYTES(v + x) | READ_2BYTES(v + right + x)) & enable)
++            return false;
++   }
++   ++mbWorkerMode2Unshifted;
++   return true;
++}
++
+ static void DrawBackground(uint32_t BGMode, uint32_t bg, uint8_t Z1, uint8_t Z2)
+ {
+    uint32_t Tile;
+@@ -2520,6 +2551,11 @@
+    switch (BGMode)
+    {
+       case 2:
++         if (raster_bg.TileSize == 8 && !IPPU.HalfWidthPixels && !IPPU.DoubleHeightPixels &&
++             !GFX.pCurrentClip->Count[bg] && PPU.BG[2].SCBase <= 0x7000 && mbMode2Unshifted(bg))
++            break;
++         DrawBackgroundOffset(BGMode, bg, Z1, Z2);
++         return;
+       case 4: /* Used by Puzzle Bobble */
+          DrawBackgroundOffset(BGMode, bg, Z1, Z2);
+          return;

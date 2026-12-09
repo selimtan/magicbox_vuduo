@@ -1,0 +1,105 @@
+Limit CPS1 Scroll1 priority redraws to cells touched by sprites.
+
+--- a/src/burn/drv/capcom/cps_draw.cpp
++++ b/src/burn/drv/capcom/cps_draw.cpp
+@@ -1,5 +1,6 @@
+ #include <stdio.h>
+ #include "cps.h"
++#include "magicbox_cps1_priority.h"
+ #include "magicbox_cps_indexed.h"
+ /* CPS - Draw */
+ 
+@@ -269,6 +270,10 @@
+ 
+       if (n==0)
+       {
++         Cps1TrackSpriteCells = i < 3 && Draw[i+1] == 1 && (nDrawMask & 2)
++            && (visiblePriorityPens & 0x7fff) && !Cps1ObjDrawCallbackFunction;
++         if (Cps1TrackSpriteCells)
++            memset(Cps1SpriteCells, 0, sizeof(Cps1SpriteCells));
+          if (nDrawMask & 1)
+             CpsObjDrawDoX(0,7);
+ 
+@@ -292,6 +297,7 @@
+             }
+             nBgHi=0;
+          }
++         Cps1TrackSpriteCells = false;
+       }
+ 
+       /* Then Draw the scroll layer on top */
+--- a/src/burn/drv/capcom/cps_obj.cpp
++++ b/src/burn/drv/capcom/cps_obj.cpp
+@@ -1,4 +1,24 @@
+ #include "cps.h"
++#include "magicbox_cps1_priority.h"
++
++UINT64 Cps1SpriteCells[28];
++bool Cps1TrackSpriteCells = false;
++
++static void markSpriteCells(INT32 x, INT32 y, INT32 width, INT32 height)
++{
++   const INT32 left = x < 0 ? 0 : x;
++   const INT32 top = y < 0 ? 0 : y;
++   const INT32 right = x + width > 384 ? 384 : x + width;
++   const INT32 bottom = y + height > 224 ? 224 : y + height;
++   if (left >= right || top >= bottom)
++      return;
++   const unsigned first = left >> 3;
++   const unsigned end = ((right - 1) >> 3) + 1;
++   const UINT64 mask = (UINT64(1) << end) - (UINT64(1) << first);
++   for (unsigned row = top >> 3; row <= unsigned((bottom - 1) >> 3); ++row)
++      Cps1SpriteCells[row] |= mask;
++}
++
+ /* CPS Objs (sprites) */
+ 
+ INT32 nCpsObjectBank;
+@@ -209,6 +229,8 @@
+ 
+       x+=pof->nShiftX;
+       y+=pof->nShiftY;
++      if (Cps1TrackSpriteCells)
++         markSpriteCells(x, y, bx << 4, by << 4);
+ 
+       /* Find the palette for the tiles on this sprite */
+       CpstPal = CpsPal + ((a & 0x1F) << 4);
+--- a/src/burn/drv/capcom/cps_scr.cpp
++++ b/src/burn/drv/capcom/cps_scr.cpp
+@@ -1,4 +1,5 @@
+ #include "cps.h"
++#include "magicbox_cps1_priority.h"
+ 
+ /* CPS Scroll (Background Layers)
+ 
+@@ -23,8 +24,22 @@
+ 
+    for (y=-1; y<28; y++)
+    {
++      // Keep the original clipping and blank-tile detection at viewport edges.
++      const bool bounded = nBgHi && Cps1TrackSpriteCells && y >= 0 && y < 27;
++      UINT64 touched = 0;
++      if (bounded) {
++         const unsigned top = sy + y * 8;
++         touched = Cps1SpriteCells[top >> 3];
++         if (top & 7)
++            touched |= Cps1SpriteCells[(top >> 3) + 1];
++         if (sx & 7)
++            touched |= touched >> 1;
++         touched >>= sx >> 3;
++      }
+       for (x=-1; x<48; x++)
+       {
++         if (bounded && x >= 0 && x < 47 && !(touched & (UINT64(1) << x)))
++            continue;
+          INT32 t,a;
+          UINT16 *pst;
+          INT32 fx=ix+x;
+--- /dev/null
++++ b/src/burn/drv/capcom/magicbox_cps1_priority.h
+@@ -0,0 +1,5 @@
++#pragma once
++
++// One bit for each 8x8 output cell, conservatively covering sprite bounds.
++extern UINT64 Cps1SpriteCells[28];
++extern bool Cps1TrackSpriteCells;

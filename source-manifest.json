@@ -3,7 +3,7 @@
   "oe_core": "0e452344349e700c4a2a7180d61941ce75c5541e",
   "enhancedmoviecenter": "23dc058965d4743b1d884a6dae63054c047ef2d4",
   "servicemp3": "bdb5a908276b69a913ca50cb8c274d1b5977ad82",
-  "patch_sha256": "44627ec99986c744c17272060814edb4e8c702ec0cd5cb1b30bc9d47e0d79411",
+  "patch_sha256": "d9ba260fedc65fabe5101fa639e7d46f2cf0a4114e0f36580b371e23ccc9a7d1",
   "files": [
     {
       "path": "meta-magicbox/classes/magicbox-plugin-languages.bbclass",
@@ -11,9 +11,24 @@
       "sha256": "9ad7c017729d5b422f2a0217bcc0756cfa5997ca3f75f5ed839c98980913f774"
     },
     {
+      "path": "meta-magicbox/conf/branding.json",
+      "bytes": 1005,
+      "sha256": "c45d0b3022927a782fb459615759ae3e6e24a1ee2638782373212cd764161ebc"
+    },
+    {
       "path": "meta-magicbox/conf/layer.conf",
       "bytes": 297,
       "sha256": "67a710742dbb97815ba9d4ce9e82e0d15a83aafc98818a4c621a3186619b609f"
+    },
+    {
+      "path": "meta-magicbox/lib/magicbox_branding.py",
+      "bytes": 3780,
+      "sha256": "a5487ef7a5ffba4ee981a9bc2d0cfce9ea0eae2bef978a4a89337fb0173dfab8"
+    },
+    {
+      "path": "meta-magicbox/recipes-core/base-files/base-files_%.bbappend",
+      "bytes": 264,
+      "sha256": "848d302f864b3a6a7af7ff3fb7fb105ef8c54d776be67cad6b0e8b36b974bb19"
     },
     {
       "path": "meta-magicbox/recipes-core/glibc/glibc-locale_%.bbappend",
@@ -21,34 +36,1079 @@
       "sha256": "ac3512ff736f2738357b808f460db0d6cb9d7d53096d0b9206e84d8a0db832d6"
     },
     {
+      "path": "meta-magicbox/recipes-core/os-release/os-release.bbappend",
+      "bytes": 158,
+      "sha256": "f2aead3a0a69d8ed272281b71a8d7e25b1a76e68a14a08a5ebaee5ef72d35fdd"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/COPYING",
+      "bytes": 18011,
+      "sha256": "e6d6a009505e345fe949e1310334fcb0747f28dae2856759de102ab66b722cb4"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/amiga-batman-audio.gcda",
+      "bytes": 2344,
+      "sha256": "4a426e94a025198390300ffe9c260aee549f87aab22719a1ae4d5d5aec769181"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/amiga-batman-blitter.gcda",
+      "bytes": 1588,
+      "sha256": "f3a06ba91c687b64dd8b4f265a2947d0314e9bd633270ebc4fb9d47286fc9c44"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/amiga-batman-custom.gcda",
+      "bytes": 17500,
+      "sha256": "d33b2d59f7584e58a6cbe01b9f0c8016a580d1f4625ed27bf8746d52d42b5c0e"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/amiga-batman-drawing.gcda",
+      "bytes": 6228,
+      "sha256": "0c9c233ada83ea3048267d09dde7608e4442b8f09c0a1fd1860ed824eeeb6a44"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/amiga-batman-famec.gcda",
+      "bytes": 366476,
+      "sha256": "0011aa3bb73fa3732fac555643f3ef7851cc41280670c1f1fae8e12efa96fda9"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/amiga-famec.gcda",
+      "bytes": 366476,
+      "sha256": "85bcdd28c9efd779fb31e9831c28547444f756fc237c1b7aa46c107516345c0a"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/amiga-native.patch",
+      "bytes": 171465,
+      "sha256": "ab2b749f7601d9da3941e656a65831dd6d17ae56846d8148d652cafa5bf6bcc3"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/amiga-prepared-banks.patch",
+      "bytes": 3019,
+      "sha256": "1f53aa85bcfe05a2512e3388b6c3a90e556f6122de99075d4fdb0c2164573686"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/amiga-prepared-runtime.patch",
+      "bytes": 14053,
+      "sha256": "59361716652ffb5993cc6227d04ffef3449ae4e953ae65653a1fd4550ba95f77"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/audioclock.h",
+      "bytes": 98,
+      "sha256": "cb0dd8fccf75da6913be904b0c33270e4ad08f37638f800169c2734a2d85fce5"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/c64-native.patch",
+      "bytes": 36283,
+      "sha256": "55fc7d9ee60051d2f5d87c893e2348de56522ccd73e2103002d777bc84c01a20"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/core-video.h",
+      "bytes": 415,
+      "sha256": "ee01f9a4992caab6526c8267e2774b28c6b5bb45f60a5cce279aa88b5320a9af"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/frontend.cpp",
+      "bytes": 55056,
+      "sha256": "bc61a19128df9bd0c53d5d9d61c4cd0f74d93c7ddaec52ef35478ab14316db2c"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/gamepad.h",
+      "bytes": 16306,
+      "sha256": "00a1d4d8324b4497180b9933f66167ef5c9f14f7f938860ae70698292ead3fd8"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/gamepaddetect.h",
+      "bytes": 1078,
+      "sha256": "6d32bd436303cda93048a7322c37d5e943efea80343c88f5ab88d6d35ca1d66f"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/gameprotocol.h",
+      "bytes": 1389,
+      "sha256": "5125effbfc4cdedf6f746b0f3c043ddecda8133570fb04d1ac8606e4da8a44dd"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/libretro.h",
+      "bytes": 212482,
+      "sha256": "3e05e66cdfa2ddb8e9ac4eee6bb38ff4d735ed82e8563ef116b710089c732512"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/magicbox_async_display.h",
+      "bytes": 7050,
+      "sha256": "9b0c5ed958d837c84132b03dc3d2d79ecd6f7a56762334e242973e1c5ee27e6d"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/magicbox_audioclock.h",
+      "bytes": 967,
+      "sha256": "752b64f3170fac02cd55114acb1871dd971634a05d4baf74d3b15c749877f5ef"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/magicbox_direct_display.h",
+      "bytes": 5710,
+      "sha256": "d2f6363511077a9c446aa680e5f3bfbcf6a14aedcd52a5f1d6cee80cac0da91c"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/magicbox_resample.h",
+      "bytes": 920,
+      "sha256": "d6a6ed00edd53773d5bc07c958fdf92f79ea0f5916a7f24d53599b251dc2f78a"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/magicbox_schedule.h",
+      "bytes": 728,
+      "sha256": "05e55cddd6cfde493fe2e5adfe8fa2b2d74c0e9e2e4b236f67546722989669e8"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/megadrive-frame-core.patch",
+      "bytes": 1643,
+      "sha256": "12f9188034347a9c4d0551605c442804357b0297745e15458fce339ebd654dc6"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/megadrive-frame-frontend.patch",
+      "bytes": 9473,
+      "sha256": "1c20b405673e23655515570fa1bd2dc518b1171a2172038516193ada997b0e1c"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/megadrive-frame-lease.h",
+      "bytes": 365,
+      "sha256": "8eb4f528cad4e0d00ea2adb96d7085eb3210284f04d20e38685062fbfbd7ec9a"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/megadrive-frontend.patch",
+      "bytes": 8231,
+      "sha256": "9b5ca1669dabb2455e0a138f42683b78a30d1ce5a33f89f5e08e5b283813bd6c"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/megadrive-indexed.patch",
+      "bytes": 1707,
+      "sha256": "05fdaa6431a7641e75584ed404ccb6ecbbc8e0ea76628c7f7b66a39d2c10634d"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/megadrive-launch.cpp",
+      "bytes": 4341,
+      "sha256": "40a1490739921d7fd4721bd4b1f2d9892a7b8ce416f1f1c818d8fa3f524493d6"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/megadrive-pete-pgo.tar.gz",
+      "bytes": 59592,
+      "sha256": "2dc75a095e5f4280b5420da84d69c137657b484624b58ea87dcaca85cc0e141a"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/megadrive-skidmarks-pgo.tar.gz",
+      "bytes": 58324,
+      "sha256": "d35b4545056d8fe0f394bf49d93705a5ad92acd87b69755cd3cb35847baa838f"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/openbor_launch.h",
+      "bytes": 5658,
+      "sha256": "e7d5e9a8cf00e22793455f1419b9f15f53a91e72b1ef1548ba8a6424f77e68a0"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/presentprotocol.h",
+      "bytes": 2408,
+      "sha256": "741a122e29e5b2c314bbc45619643fcb5094f9e8f9bb76e823b409aecd8f5b9e"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/quickstart.h",
+      "bytes": 7585,
+      "sha256": "229cd015dc397b04c45beb19af16fc35f9e901b300c5ab9936228ee78a0face2"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-arcade-main-poll-dispatch.patch",
+      "bytes": 4607,
+      "sha256": "6bc1d35c693909587b144060b2ee57794cabf121586ac302af3de1a6de230c8b"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-arcade-spc-polls.patch",
+      "bytes": 3179,
+      "sha256": "cb68980f0614a6a618f159bf938251524a7db1a96878de2de63c08870cb5f227"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-battle-cars-reserve-queues.patch",
+      "bytes": 467,
+      "sha256": "fe015ba5b7c23dfbe879d5477cb5ceb4c90c739388556e1d8dfe4a43706a71b4"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-castlevania-main-dispatch.patch",
+      "bytes": 3416,
+      "sha256": "cdc4c449a0682c509495ffd20569d8cd2527893ddbe8a2272ba3238702e950a1"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-crystal-beans-wram.patch",
+      "bytes": 3207,
+      "sha256": "7cf416f4e231e270475c9e2473b81478e9558129e5d6eb6b45b3cbdee90fe263"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-existing-runner-dispatcher.patch",
+      "bytes": 1174,
+      "sha256": "9a834106f13ecff4602482e245ce384edcbb29cbc1d6bb5c0ba3d44411223848"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-f1gp-idle.patch",
+      "bytes": 11807,
+      "sha256": "1e32b13ea325593dc112d2866fd096ee6bdd2e7cda9676e976f6714bf114a644"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-fifa-main-poll-dispatch.patch",
+      "bytes": 3977,
+      "sha256": "2292b751deb7f48898d8fbdb3adef277e997cddf13ebe2dea1f1a9fd5944a9bf"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-flight-local-frontend.patch",
+      "bytes": 1637,
+      "sha256": "c3ffd3ad4a4d12a87718ab792edb52f6e9510974776ca804bf00a45436c3ecb1"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-flight-local-raster.patch",
+      "bytes": 1336,
+      "sha256": "fb20a8b4489ff83adcc8fd5bcad3608857846f08382e0cdc2a1fb187547f5fb0"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-great-battle-v-colour-cpu.patch",
+      "bytes": 25262,
+      "sha256": "7d443dcf1c68b92d18021b63d2fa222211f0a543a064c6f7a33befd2490144b9"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-gt-mode2-groups.patch",
+      "bytes": 18194,
+      "sha256": "d2fa7cdcb178e90b202f9ca96f0e691f76001d34648a1bf8ea86db0acf3ed35f"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-gt-mode2-queues.patch",
+      "bytes": 1890,
+      "sha256": "a048cc5986f2e0237b4da1cc666bc3cfd4118c8f3acf3438486c1108b3e50a30"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-head-on-reserve-queues.patch",
+      "bytes": 467,
+      "sha256": "748b03b95efe83087b9968a2b07b25303335fcf276023544bdc790db8c94f158"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-jim-power-mode2-local.patch",
+      "bytes": 20428,
+      "sha256": "2d41f0a5eb2f5149427eaf1692ee98fda3a8bb4ab040bc41b05e87de3fd64902"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-madden-main-polls.patch",
+      "bytes": 4557,
+      "sha256": "8f0c1e0a925d371406352b6f86905fe1482c5151f7a8b2674009ffe184e5bc66"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-madden96-field.patch",
+      "bytes": 26903,
+      "sha256": "899f5fcbd2c13c7ba45402b79a4d030fbb48819fd97d7249e5f46ebbe6b669a3"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-main-wai-cycle-dispatch.patch",
+      "bytes": 1947,
+      "sha256": "4434176f784a5215844ab9fac6dfa792d05a4a67a4312d13cf53cc5b620f37ad"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-mech-fixed-colour-queues.patch",
+      "bytes": 467,
+      "sha256": "6992a769b109e7bddd374da1e1397132cb91f288a38639a0d164078b8956b84e"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-mech-fixed-colour.patch",
+      "bytes": 22136,
+      "sha256": "95409bf96a5ba3e12d9ace73b26f70e51644faf45f1c13828fd7103ca2c19ae2"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-mode7-flight.patch",
+      "bytes": 9217,
+      "sha256": "380b56b9a06e34f4d0da25c7ab9fb3fa83cb4e5a9d0dc7ecedfb8b81dea925af"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-mode7-horizontal-texture.patch",
+      "bytes": 5101,
+      "sha256": "e613efab4cb4db6475f38fa87edf85e9e8b7dea7c44384b678fcebdce210b7d6"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-mode7-stadium-polls.patch",
+      "bytes": 2400,
+      "sha256": "9ee2886fad75c9b2dcea331997655d57908d917fea2e76abaf6cd6a229598e26"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-mode7-turrican-bands.patch",
+      "bytes": 1291,
+      "sha256": "10aa0db24fdb03bb4797555c7ff204b27dd1efa084e617e5eabbb44a7b304992"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-mystery-colour-window-lines.patch",
+      "bytes": 10088,
+      "sha256": "36ea00ec064eddeee8e2fea12b914ea54a8cc1c1c32e958b85023261cf925f9f"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-on-the-ball-backdrop.patch",
+      "bytes": 33260,
+      "sha256": "02eb7f699b9b274797e15917a4080d04a3b1f81251f54b7862a3fb1a36e36926"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-packed-frontend.patch",
+      "bytes": 20696,
+      "sha256": "01a37f09aecb13e32216d425cd061320ca99ff0693ff4994c51112f30c87d533"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-packed-palette.patch",
+      "bytes": 12819,
+      "sha256": "3bbda291c42978f94663037ba4aef118bbcedb46b4c69b8ea3d6eb4c69f0a528"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-pal-bounded-raster.patch",
+      "bytes": 4504,
+      "sha256": "f3eeef448eebc7c7a049b7c004c6e76830dae0f4d0fc445060c8465da7c9f00b"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-pal-dany.patch",
+      "bytes": 3712,
+      "sha256": "7e7b6ce9be2a7cbf84a1a6ffcb54c0812673b944b19c3c0d3d8a2a0d4f4ec824"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-pal-prime-goal.patch",
+      "bytes": 4465,
+      "sha256": "e22271a690c2a3a0e904f60929ea317dd3663dd83c290328d9e643dd58c7acfe"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-pal-theme-unoffset.patch",
+      "bytes": 7502,
+      "sha256": "680c79f2a6b88ae45289e2e869e7083338a2df637201cdab2b600e0f718bba4a"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-peace-fixed-colour.patch",
+      "bytes": 2434,
+      "sha256": "9abc3eead99d1e8a77c56e8c73a56a7b09685aa60fb92f050e364552a796cc96"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-pgo-packed-profile.tar.gz",
+      "bytes": 47250,
+      "sha256": "4bb0a620a93b7d78f62c567472b89677e65f07cc95d7d6b06120c9fa66a75868"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-pgo-peace-profile.tar.gz",
+      "bytes": 39029,
+      "sha256": "f9577b7f3a4b32f3ccd896828e15d0db00ed7bf19008ddba899f2e05f29c134e"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-pgo-profile.tar.gz",
+      "bytes": 47060,
+      "sha256": "3d66679f60dcc48188a27ef5e4dd6c20ffedd8c5d3a84f58fa7ef0d79671a55d"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-pgo-raster-frames-profile.tar.gz",
+      "bytes": 44475,
+      "sha256": "1a1c18fd4da0ae770e1e6f6929fc72098907e92f40c8d6eec543a23d65f123ed"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-pgo-raster-profile.tar.gz",
+      "bytes": 44330,
+      "sha256": "a68ae2b620b4d3005e5999973d708ccba4498352ad7e64ec0b394c3f44a951d6"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-pgo-raster-sa1-profile.tar.gz",
+      "bytes": 47153,
+      "sha256": "6d982e136fa625778a17cfb6514664c88b250e8028051fd6f9cfc6b81921d1ab"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-pgo-raster-spc-profile.tar.gz",
+      "bytes": 45300,
+      "sha256": "faca1ba874cac3ef9a828ce17c6068aafeab301406361b15b8a791c59ae33f93"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-pgo-static-bowling-profile.tar.gz",
+      "bytes": 41811,
+      "sha256": "8573f3587f345740adde271d21a908b5efe62468788db3d745aded6302e10f6c"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-pgo-static-crystal-beans-wram-profile.tar.gz",
+      "bytes": 39372,
+      "sha256": "ba8d18eb25137d3242d1f222d9c18869687015ed8e07c11adc9a98f0cce47250"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-pgo-static-f1gp-idle-profile.tar.gz",
+      "bytes": 38285,
+      "sha256": "94c66b28ad7f601c250dde02a690a99d096c818a3bd325b02ed5a6854b076aa6"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-pgo-static-f1roc-profile.tar.gz",
+      "bytes": 40557,
+      "sha256": "a867adf8f65942085389983ca23166786e1482129fef8f89adce922bfb4d10b2"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-pgo-static-fifa-profile.tar.gz",
+      "bytes": 42113,
+      "sha256": "b3a7721bb5df9e3938a6be57444b898ec51d997a49d37f8ccd7d4ecb56cc7764"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-pgo-static-flight-local-profile.tar.gz",
+      "bytes": 41946,
+      "sha256": "5eb93f65b02eb758772729d41aab32480e10be943cc436941e7f683254154884"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-pgo-static-great-battle-profile.tar.gz",
+      "bytes": 39426,
+      "sha256": "9526556a504a43753bf552b1e2050280b7cfe95fa46f29b15ebb0446d904dbab"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-pgo-static-gt-mode2-profile.tar.gz",
+      "bytes": 39270,
+      "sha256": "9947bfb45bb2a12cedfbe0512822aa9833b3c1cd15960e1c4084521f42822d28"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-pgo-static-jim-power-mode2-local-profile.tar.gz",
+      "bytes": 39282,
+      "sha256": "5a50d89869a57e68ec41270c0837735f374b03a5ae777e7c9c88c23fd86c114e"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-pgo-static-madden-profile.tar.gz",
+      "bytes": 41583,
+      "sha256": "5df9ba9e9762844c38741c24c9d4e06e4edd59595b2747d3ff9c166dbcdb8d5d"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-pgo-static-madden96-field-profile.tar.gz",
+      "bytes": 41050,
+      "sha256": "6eb512b3986cc9f8b6aa1c766f23710d4610f2c6c89228dc6977f33c4ebfaa99"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-pgo-static-mech-fixed-colour-profile.tar.gz",
+      "bytes": 39746,
+      "sha256": "4f9d8de8aa04699c0678ad3f8d19dad753fb5abb5e4261abf840db01962d6b0a"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-pgo-static-mode7-flight-profile.tar.gz",
+      "bytes": 43500,
+      "sha256": "bc52dbb638820d27a05e1ef8bc30630649055d827d1a6941645efcb79ef68a30"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-pgo-static-mode7-stadium-profile.tar.gz",
+      "bytes": 40265,
+      "sha256": "5a7344573d38ca7ece142504891f7e2c86262e678e72ffb0e41ec8b199509479"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-pgo-static-mode7-turrican-profile.tar.gz",
+      "bytes": 38908,
+      "sha256": "dbd7612736a7678f3d8d4b5a84ba66d90d28b41694b4057d6a20b904414ec76d"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-pgo-static-mystery-profile.tar.gz",
+      "bytes": 37741,
+      "sha256": "742e79e531dfbefa0fda22871437fcf0c3a4219602745a57cb13c21cfd9cc201"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-pgo-static-on-the-ball-profile.tar.gz",
+      "bytes": 39256,
+      "sha256": "6685f04020dd4901ed3d263ac4f240f63f5824ffb49193c48d93dae917cfe34e"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-pgo-static-pal-bounded-profile.tar.gz",
+      "bytes": 42313,
+      "sha256": "178b3a6368f36f9baee7693f89e6cefbcb077c051a8c15644f0c1f0d96c4f80b"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-pgo-static-pal-dany-profile.tar.gz",
+      "bytes": 37587,
+      "sha256": "37b2f901d301fb316e6e4a80972933bbb3ff3a1120c97d789343d664f90fa7e9"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-pgo-static-pal-prime-goal-profile.tar.gz",
+      "bytes": 39765,
+      "sha256": "e8b3ca5d5c16d97a0f3732ccd581751a36d2e725934be78d5f6de8238084ee19"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-pgo-static-pal-theme-unoffset-profile.tar.gz",
+      "bytes": 38436,
+      "sha256": "d2e22f1488da580307e0a16f51ddb2b5fa6b53535f2fee821c8d33659248a67a"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-pgo-static-power-rangers-profile.tar.gz",
+      "bytes": 39566,
+      "sha256": "414b06dadc99f266201f2b78e97d2e6db75ad3e08c781feb64493672518f8399"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-pgo-static-profile.tar.gz",
+      "bytes": 47923,
+      "sha256": "af55abed3b2a5bbbaab563b8c163de900c89a2d07810db0ab5f86c9c50534ba6"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-pgo-static-sa1-pga-profile.tar.gz",
+      "bytes": 37808,
+      "sha256": "e0ddc04008c44829a7b5b76deb5a920a6794aaff4f9d415d58660d3f49f346f5"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-pgo-static-sa1-profile.tar.gz",
+      "bytes": 44731,
+      "sha256": "d32a002cf98ca7a5315a98b7e9841b4943044a7bdbee131ad59642c3f07b4b75"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-pgo-static-scooby-sprite-window-profile.tar.gz",
+      "bytes": 38213,
+      "sha256": "0cb3fdf8f6ea0585c6f441d226c7737c893015fc693e44cd9cadc4e41cd194d6"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-pgo-static-spc-arcade-profile.tar.gz",
+      "bytes": 43436,
+      "sha256": "35040daca35e583cc7c50cadebd532e0dd019ef7190193cd3edff94c884daff9"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-pgo-static-spc-timed-profile.tar.gz",
+      "bytes": 47700,
+      "sha256": "4d69e9d84682b075b7c1389ed6055baddfefccaa7c82f64b37e133d3c0c836d6"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-pgo-static-sunset-bands-profile.tar.gz",
+      "bytes": 39152,
+      "sha256": "e40378fb92cd525e88592bfa8466bed3f3b1e9a57fc485dd2f0ec3aa6a7269e4"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-pgo-static-toride-wram-profile.tar.gz",
+      "bytes": 38740,
+      "sha256": "f13852ef7c526cf5a632824f7e56ab06c8c58713fc9023bc7dd509803273bc1a"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-pgo-static-wai-profile.tar.gz",
+      "bytes": 42924,
+      "sha256": "f50bab20b5ff49bf21e98d2ce73b75ceb936878e8236ee064ee23223de427817"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-pgo-static-xmen-profile.tar.gz",
+      "bytes": 38177,
+      "sha256": "19abe053185ae4eea2a9fe9488d5c7e7b603e7feadf824b541f4a1941fdbb533"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-power-rangers-pcm.patch",
+      "bytes": 10311,
+      "sha256": "99cc10e765aafd822bbbaa7c91d453469d6458d69db2747437b2da04f8b406c7"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-power-rangers-sa1.patch",
+      "bytes": 12546,
+      "sha256": "aec680acd6f9ef8cfa0d6599a8779e5582773cca1025a9f34e6af17c802ff39c"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-profile-flags.patch",
+      "bytes": 235,
+      "sha256": "7a968de82794c96632bda3267e58cff7eb0189098ba26d5707fddd079344c2c3"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-raster-canonical.patch",
+      "bytes": 178150,
+      "sha256": "2ce59e321e76f11558527ec21caaa5609de7af6ae1d86697ca7f902664de8099"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-raster-cohort-frontend.patch",
+      "bytes": 13961,
+      "sha256": "633e94cdf0afdc5ed5b83eb8708b78076588015687a6597a937887d66c8a85f9"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-raster-core-video.patch",
+      "bytes": 644,
+      "sha256": "0b93ef6642c1cce83824e90b983fad735c47b7e28da18a60688831bd0385a08d"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-raster-direct-display.patch",
+      "bytes": 651,
+      "sha256": "856c38d683c5034b4b7219339b774bc2933667b06121e810e5eaceb17d023a9a"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-raster-display.patch",
+      "bytes": 5494,
+      "sha256": "4646d491c932a3f79ec93b571933437e9ff9b9a9f737f9f926d31d74f9903624"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-raster-frames-display.patch",
+      "bytes": 467,
+      "sha256": "158a59926c423aea3be1655e5e5a1f0f3c9208c9a064250226b89299c2403b92"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-raster-frames.patch",
+      "bytes": 177656,
+      "sha256": "c21aaba1080b061adcdb9d05bfff93fc599022c2753cffdf03ccb694dce8de6f"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-raster-frontend.patch",
+      "bytes": 13961,
+      "sha256": "357ea6256287e70aa2d2f9c37a35bfb0fb257fc93d518ee02d5fbe78466b5047"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-raster-mode2-four.patch",
+      "bytes": 1809,
+      "sha256": "b7a6644c4a741513df509a7e4b7ea4f11cc630ed8bcbeab7ad2ba47099187bcf"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-raster-pcm-frontend.patch",
+      "bytes": 12829,
+      "sha256": "c279d7c0e678034a03996d63095f0f0be70649a4aff7b09916a4488992c41568"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-raster-peace-dispatcher.patch",
+      "bytes": 3789,
+      "sha256": "58970d729dadb05f7932eecfbbc436cf7bb516c51a7cf44f3d2e8dfa9b204ff7"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-raster-queued.patch",
+      "bytes": 171938,
+      "sha256": "7e10daff278cee0baf43120a964e2c5d43a2677eeae0048ef554c041f5fbcc24"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-raster-reserve-display.patch",
+      "bytes": 3853,
+      "sha256": "fe8148570986e0572d64a88fd004e3c75463a77f042165172815556c2a2dc6de"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-raster-reserve-frontend.patch",
+      "bytes": 13146,
+      "sha256": "04d9a9e93951913f882a9ee5514bdce6b8f8baf10cc85c3cef0c0158a277008a"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-raster-sa1-core.patch",
+      "bytes": 5350,
+      "sha256": "c52b4867ef73c2a97e5e933bfcd9e39e0c31d70c148dbeabccee0e8797618225"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-raster-sa1-dispatcher.patch",
+      "bytes": 8727,
+      "sha256": "b8893df654560c3ce5074fcf76ee887eab2242974d01cbb0278a031d495ae1c1"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-raster-spc-display.patch",
+      "bytes": 467,
+      "sha256": "e5cdf473954039fb6767e95d69871f53ce8ddead383339274aac238a56622dc2"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-raster-spc-frontend.patch",
+      "bytes": 12776,
+      "sha256": "fdad64b01b06116ae8b46cea61b39a8af6553aa7e09119fda9cf07785a727f9f"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-raster-spc.patch",
+      "bytes": 179913,
+      "sha256": "4433c934d4e9adca0dd19daba390b517fc7829ea8d96e31069a385819228c5d7"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-raster-startup-display.patch",
+      "bytes": 3772,
+      "sha256": "7f74329f5c13eaf488641698910667b022157ffddc2a092e6d4be4bd1b628d6f"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-raster-startup-frontend.patch",
+      "bytes": 14141,
+      "sha256": "c6853f83cfd6b3941cfb1ea89a2f9c91a699113b9e85b0ea4b9e53fa6a8c5d9d"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-reuse-raster.patch",
+      "bytes": 7928,
+      "sha256": "6817e1c851521a79975ec75e956bc45dcd9f21e734585a0c7d0455ae07b13406"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-sa1-reset.patch",
+      "bytes": 849,
+      "sha256": "1c1fdbf2a50c396f19676d4ea3c2176ae6f64644c40955906ec947a31dc42858"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-scooby-sprite-window-queues.patch",
+      "bytes": 467,
+      "sha256": "748b03b95efe83087b9968a2b07b25303335fcf276023544bdc790db8c94f158"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-scooby-sprite-window.patch",
+      "bytes": 14373,
+      "sha256": "171fbd836947b2a28e8b8275b5b6e06e069619c4692c390ca55ce2ac1813b4f2"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-startup-display.patch",
+      "bytes": 4486,
+      "sha256": "998dffe93dbfe5471784081b1731b581ff44bff8c4a411f4e33697ee468b5ea0"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-startup-frontend.patch",
+      "bytes": 21472,
+      "sha256": "d6e20ecebd7eb66f7875292d5f61adf05569e2dcf79e69cfd0a439f32809982c"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-static-cartridge-dispatcher.patch",
+      "bytes": 3698,
+      "sha256": "e2a59c03d7d16632ecd52bc3407ec413c4dbb6f9946999f99e25eb3dd62ef21e"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-static-display.patch",
+      "bytes": 1749,
+      "sha256": "f66439893e5387c026958ae252f52d4c1cb82d6bc9b31625d36033855ed30dd5"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-static-f1roc-dispatcher.patch",
+      "bytes": 5202,
+      "sha256": "95873657a64348cb272f909ee4f075996f2b841dd0c2c904dcf0eb96f44ec6d2"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-static-frontend.patch",
+      "bytes": 21360,
+      "sha256": "69e42195ba2d0706a26352e3b71121e0b56460cfef0a0ad77bb24dcd98f5e98e"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-static-madden96-field-dispatcher.patch",
+      "bytes": 5415,
+      "sha256": "a7b99a1ad5cfedfc5e6c9a390cb160cdb61881540b5f014baaa980a487670a1a"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-static-mode7-flight-dispatcher.patch",
+      "bytes": 6012,
+      "sha256": "88d074fcbc999d4f7e1d8d8e093535f8b4aed87c80c5922d6df242f138af5145"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-static-mode7-stadium-dispatcher.patch",
+      "bytes": 6236,
+      "sha256": "4f3dc92e2071b1b80bce09e49375a4228cfa7b8b9349a2480f1533fd4b4e2f3f"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-static-mode7-turrican-dispatcher.patch",
+      "bytes": 6521,
+      "sha256": "98de23febda1738c26b7f501be261b382e754f34767b99508663bfbc3d990125"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-static-mystery-dispatcher.patch",
+      "bytes": 5033,
+      "sha256": "f07e7987e7eafbeeda1dfad34697bdc03c3b577e1e220f527c0c3b2906628f07"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-static-mystery-display.patch",
+      "bytes": 365,
+      "sha256": "16f9e1e3b6541b71d84e595b3f5b084040bfd7470f148659d03f59f3b8457110"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-static-pal-525-pace.patch",
+      "bytes": 368,
+      "sha256": "1a8a874497e960df1ceec320dc0a3c0a06603f4e91a545c2cbe9327ea7b7c315"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-static-pal-53-pace.patch",
+      "bytes": 368,
+      "sha256": "93e8d061e13ad95adab6153594c1f64e9b6324a50ccea8131a3d8c6f689decf6"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-static-pal-bounded-dispatcher.patch",
+      "bytes": 2502,
+      "sha256": "595ccb0ad7060f1732a7a78d3b24ed8ab6f3550ff03bdd1a8f2bf75c28dbdde3"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-static-pal-bounded-display.patch",
+      "bytes": 1634,
+      "sha256": "b4693ee936883e97c5a88f9425bd3c1e2754c78717edbdf649ac387d9712595e"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-static-pal-dany-dispatcher.patch",
+      "bytes": 983,
+      "sha256": "f66e23f6692ed23e9d055fad2d0901ff6dd47ed45aae21e14f323dbe2df9410a"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-static-pal-dany-display.patch",
+      "bytes": 1937,
+      "sha256": "fcdf18c957d54be7dbc440f10617540f68360fc0c4d57b7c51ded97d0c4c793e"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-static-pal-prime-goal-dispatcher.patch",
+      "bytes": 1001,
+      "sha256": "39e28f2c880692781b01c5661b4bfbd3b9c0c7e189afef91c3c2160af4e849ae"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-static-pal-prime-goal-display.patch",
+      "bytes": 1990,
+      "sha256": "6c1b89355f13db4a6285a3bcffc43b735f272881bbcb1bd3f7ca30384aad369a"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-static-pal-theme-unoffset-dispatcher.patch",
+      "bytes": 996,
+      "sha256": "523148adfdc300e13a716979a866dbe23d1150740cec42dbfaef70ab24fb5414"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-static-pal-theme-unoffset-display.patch",
+      "bytes": 1990,
+      "sha256": "6c1b89355f13db4a6285a3bcffc43b735f272881bbcb1bd3f7ca30384aad369a"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-static-sa1-core.patch",
+      "bytes": 7813,
+      "sha256": "796ce37a6a2379baebe434d41d0c73d98e5deaf73330089031fd981137378428"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-static-sa1-parallel-frontend.patch",
+      "bytes": 2678,
+      "sha256": "5d6564b5078818f10aa4f27eaf4570c44bad79fe061cc085b4c68fb1bf8c107b"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-static-sa1-pga-frontend.patch",
+      "bytes": 2890,
+      "sha256": "0e7c5c6f204dc962af9d16a9c7215143ea1afee07628b92597d4c6426a09e1b1"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-static-sa1-reserve.patch",
+      "bytes": 1674,
+      "sha256": "51c837fa1b427e51b743d6b42ccb5e8df5d33c38c4e75cacc14baf9ef9d727d0"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-static-spc-core.patch",
+      "bytes": 1136,
+      "sha256": "79b055456d0040d7d6e8a3795ad8aa660b027b8bb8025779d38699c8c4a1b18e"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-static-spc-display.patch",
+      "bytes": 4131,
+      "sha256": "63651406aee1777fef1350f5adc5e02e7843f31cc0ad2e4faf88535090fb5e52"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-static-spc-frontend.patch",
+      "bytes": 21472,
+      "sha256": "8271071bf24b6368ca20e60f760e62c8e3f6ad071c2f66551bd14df43142ed75"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-sunset-bands-queues.patch",
+      "bytes": 467,
+      "sha256": "748b03b95efe83087b9968a2b07b25303335fcf276023544bdc790db8c94f158"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-sunset-bands.patch",
+      "bytes": 4123,
+      "sha256": "cd0b387933a040904d9bf4345208eaf48ed7235eba58446b3a7e4c5ae483125a"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-toride-wram-queues.patch",
+      "bytes": 467,
+      "sha256": "748b03b95efe83087b9968a2b07b25303335fcf276023544bdc790db8c94f158"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-toride-wram.patch",
+      "bytes": 4046,
+      "sha256": "fb207b4765302a694d687fb9a162b21cc3eb081c1ba0bcb51c14dc1834e3f94b"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-wizardry-bowling-cpu.patch",
+      "bytes": 8374,
+      "sha256": "568b7ec39ebc6dfa29a0274b2b2b7eaa3cc9575f230a245e2535e8d7f337fc37"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-xmen-queues.patch",
+      "bytes": 1739,
+      "sha256": "e945cad1f13e87c6d87c634e5771869ad976b4d33e06848f429c02b66db5ee89"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/snes-xmen-spc-wait.patch",
+      "bytes": 3476,
+      "sha256": "ee0020cd4e3e38254f7d23fd3e38c175eb5f3cf4b63b594639a15c1b877af465"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/files/startpoints.tsv",
+      "bytes": 695,
+      "sha256": "b676ea02c8f543baeb8335a519b78031edacae411d06c851f706c6e977c121bc"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/magicbox-amiga-whdload_2.6.1.bb",
+      "bytes": 4654,
+      "sha256": "5d30dfc589cfe7c28723f98fac863ca6960c97f0cd62b54acfdda54a19128308"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/magicbox-amiga_1.0.bb",
+      "bytes": 1683,
+      "sha256": "516219bd2f0edffa3fd098115cf2eed60752c34694bd0e4129ed89e3dab60528"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/magicbox-c64_1.0.bb",
+      "bytes": 989,
+      "sha256": "4e4f16b16b75ad609798f2a6a366ffd83c9302db628fa2736b893da784eebcba"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/magicbox-computers_1.0.bb",
+      "bytes": 54064,
+      "sha256": "0769f8c3eb90bfcc8f6fd67ace0cb35bfd6d22133b341368edd797612f471cae"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/magicbox-megadrive_1.0.bb",
+      "bytes": 9066,
+      "sha256": "c22195c9c0cac7d55935d28d8425682d9ee54085e8ce7600ce7e85dd94b8115e"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/magicbox-snes2010_1.52.bb",
+      "bytes": 936,
+      "sha256": "4cd57044feeea5303cccd1e30be1c502135f4b66dc90e32dad165c83ba88d3e9"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/computers/magicbox-snes_1.36.bb",
+      "bytes": 66626,
+      "sha256": "09368547dfb02bce36e0bf52f860130a9a41de4c8c61be58605d25b9f1cc8321"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/fba/files/Makefile.atari",
+      "bytes": 1648,
+      "sha256": "02bbe609f3be6bec13464d54acd14f05d7641b4bb0914951399c59d7192e83a5"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/fba/files/Makefile.cps3",
+      "bytes": 1660,
+      "sha256": "a7686aed4608130d2c33012203d9e654d8a4421083f7a7d9fcf03e0ea6ddfc9f"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/fba/files/Makefile.sega",
+      "bytes": 2470,
+      "sha256": "1a295057b741127d7e00e4c728abce5f8a6f74258c3b10df28521a538f4e9c4d"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/fba/files/arcade-buttons.h",
+      "bytes": 843,
+      "sha256": "e5910bf76c888abd135ba3ba1527cb4fdf20bd2038a86ca07f51f55b2fe44d80"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/fba/files/atari-frontend.cpp",
+      "bytes": 19385,
+      "sha256": "f42a25eccd26b32e40be4c19234306b713713dc2327aad74c42ce5c2178f1666"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/fba/files/atari-optimized.patch",
+      "bytes": 91590,
+      "sha256": "f27e28abc1eb726098f0c0ee00697bc853dcbf56142374f3d1848d0cce64258a"
+    },
+    {
       "path": "meta-magicbox/recipes-games/fba/files/core-video.h",
       "bytes": 415,
       "sha256": "ee01f9a4992caab6526c8267e2774b28c6b5bb45f60a5cce279aa88b5320a9af"
     },
     {
+      "path": "meta-magicbox/recipes-games/fba/files/cps1-action-buttons.patch",
+      "bytes": 901,
+      "sha256": "f12dbdc1b26f6f0853b64c84490a4cbf4168db9fc4a24815010e27ce5cf69668"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/fba/files/cps1-c68k.gcda",
+      "bytes": 111612,
+      "sha256": "abcef8eab97d7eb6ebc6f4a93757cf56295958f443c8c294905ba30082b50bb6"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/fba/files/cps1-cworld-frame-pipeline.patch",
+      "bytes": 25633,
+      "sha256": "7deaf383b00a61521fb25cc600e069347e275cd20723f46f59d4d55550744159"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/fba/files/cps1-direct-rgb.patch",
+      "bytes": 1416,
+      "sha256": "2b604be5d4727a5b26f67524c93f750d36e63b26eff97370ed86827d653729f6"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/fba/files/cps1-empty-priority.patch",
+      "bytes": 1081,
+      "sha256": "2bf46d53bef28e0e2177ffd930d4bda5c5403acc611bc7b141f79b6921f75f22"
+    },
+    {
       "path": "meta-magicbox/recipes-games/fba/files/cps1-frontend.cpp",
-      "bytes": 20949,
-      "sha256": "37a13fd3b0d5f706dffe0c28ad8bc9c34dfa0d549b98b125a3d8d054bf0f45c2"
+      "bytes": 22744,
+      "sha256": "0c32052edf732a7ec75800edb57fb4a372092115b846812461a9e705bf451d91"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/fba/files/cps1-knights-indexed-pairs.patch",
+      "bytes": 9778,
+      "sha256": "5000a6886ae68444eb0c019a1728e33c29413684df93a4018950576d26ed59a1"
     },
     {
       "path": "meta-magicbox/recipes-games/fba/files/cps1-optimized.patch",
-      "bytes": 589390,
-      "sha256": "fe607af65cb58f7927463e29bba3b41d6640b0beed577cf8b9d955c62a9ee3ea"
+      "bytes": 589756,
+      "sha256": "fa3af1e3319e7e52fa364f073dbc57ebb005c738a2a5c6703d99fb70ce9b4289"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/fba/files/cps1-render-canvas.patch",
+      "bytes": 2199,
+      "sha256": "6942579ffcfef896f1d77876a584d7baab04cef444331179e6416d31d4697979"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/fba/files/cps1-rom-revisions.patch",
+      "bytes": 20173,
+      "sha256": "c40ba930d7cb84264f9c1f7a9b84d54db95ac88284c11e6de0cd982bf008f801"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/fba/files/cps1-sprite-bounds.patch",
+      "bytes": 3126,
+      "sha256": "b50bed44f3714d7cfd9ddeaf7f8eaad2e3cb73953b6aea3c014991030745c1cb"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/fba/files/cps2-action-buttons.patch",
+      "bytes": 957,
+      "sha256": "f38643ad2de13e921c2630d3688a994d920e56bfb0161dcc93dbbf843d030b89"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/fba/files/cps2-async-display.h",
+      "bytes": 10652,
+      "sha256": "89702ae5a663a8b6f3249eb4bda3eff4489083c6b160e372a2eb8541ad28c563"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/fba/files/cps2-c68k.gcda",
+      "bytes": 104308,
+      "sha256": "8173fd6966e5ef1e35454afbd7ac19631ff011e0095461eafa4116e2efd4a2df"
     },
     {
       "path": "meta-magicbox/recipes-games/fba/files/cps2-frontend.cpp",
-      "bytes": 21351,
-      "sha256": "6572535b2483e9411fc5c7e8f7e1a720799f87c7dd8a2ee0665d72e56f68e264"
+      "bytes": 22838,
+      "sha256": "abbc0c29963e3fced4b73fe090c5c4068765ca5d7d16c8d4c7a1495b5e42277e"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/fba/files/cps2-mshvsf-performance.patch",
+      "bytes": 10532,
+      "sha256": "a702790aa3f7d6ef5e9b212e679b03f628883e79bf2710c705abf40c707e8fff"
     },
     {
       "path": "meta-magicbox/recipes-games/fba/files/cps2-optimized.patch",
-      "bytes": 319514,
-      "sha256": "2da0705072403bb5ce003723e87350d0a462cdd7df98f692688572b2b0d3f843"
+      "bytes": 347702,
+      "sha256": "b43faaa404a79a5c8aa3bdfdc0805cf966227dcb0a66c764d0a17da75f12ec42"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/fba/files/cps2-paint-worker-predecoded.patch",
+      "bytes": 34358,
+      "sha256": "55a15d1eb0e27326cb9cbd268b77d1a4ae290196b8bc806f6efce8a2ee9bed8b"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/fba/files/cps2-palette-word-reuse.patch",
+      "bytes": 2034,
+      "sha256": "43b5210da6fa03ce3a67b2a1a6f0642b6806138c6c693a76a05baf4d937e75bf"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/fba/files/cps2-rom-revisions.patch",
+      "bytes": 6912,
+      "sha256": "b453203c04a67e4726ea39e5138393bc01a479bfd25a8692899f270df2accc87"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/fba/files/cps2-scanlines-pipeline-scope.patch",
+      "bytes": 1622,
+      "sha256": "04dd0af6e760f3804940a16ed3e87a72aacf986624707f2efeb8a592e2804912"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/fba/files/cps2-vblank-render-scope.patch",
+      "bytes": 2064,
+      "sha256": "854bda886212233f367640e79d5bb01e72f3b096c7bb8a15f8d847509fd938a1"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/fba/files/cps2-vsync-queue.patch",
+      "bytes": 79097,
+      "sha256": "532a19e371a5ba93cc46f2117ebd18a54d9a231f7df5705f1f500540eef5ab9f"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/fba/files/cps2-xmen-one-frame-pipeline.patch",
+      "bytes": 13582,
+      "sha256": "636d41333e72ab9140c39b13e22fd2c9875751d65095e787d9f230027f131bdd"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/fba/files/cps3-optimized.patch",
+      "bytes": 8180,
+      "sha256": "b345ab8f22d619e511d6b018485e1254088e2f9701cfd8d974a608c8bba0e077"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/fba/files/fba2012-action-buttons.patch",
+      "bytes": 950,
+      "sha256": "02d6e59018056d8079276b56daeeb1272362c940174291eed42a5b2593305119"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/fba/files/gamepad.h",
+      "bytes": 16306,
+      "sha256": "00a1d4d8324b4497180b9933f66167ef5c9f14f7f938860ae70698292ead3fd8"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/fba/files/gamepaddetect.h",
+      "bytes": 1078,
+      "sha256": "6d32bd436303cda93048a7322c37d5e943efea80343c88f5ab88d6d35ca1d66f"
     },
     {
       "path": "meta-magicbox/recipes-games/fba/files/gameprotocol.h",
-      "bytes": 1305,
-      "sha256": "cad03644a90e9de697f06acc1c6125c44b5a88df4fc31d600a39659caa1f2e3e"
+      "bytes": 1389,
+      "sha256": "5125effbfc4cdedf6f746b0f3c043ddecda8133570fb04d1ac8606e4da8a44dd"
     },
     {
       "path": "meta-magicbox/recipes-games/fba/files/libretro.h",
@@ -56,14 +1116,29 @@
       "sha256": "3e05e66cdfa2ddb8e9ac4eee6bb38ff4d735ed82e8563ef116b710089c732512"
     },
     {
+      "path": "meta-magicbox/recipes-games/fba/files/lz4-CVE-2021-3520.patch",
+      "bytes": 1009,
+      "sha256": "0d9226701101c203a204ee9ed30bdb5fbfc93b4f85e0afd749e18eb9af445d76"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/fba/files/magicbox-fbneo-license.txt",
+      "bytes": 11435,
+      "sha256": "cb9529c145dd1f0cab2b0bd708edf6b3d1ba6e48c4d667ffadb9e2014933b648"
+    },
+    {
       "path": "meta-magicbox/recipes-games/fba/files/magicbox_async_display.h",
-      "bytes": 3241,
-      "sha256": "6d3718332c2e57b70c4e2306e04a612c032e9559620c8b6bd79eb2564c121dbd"
+      "bytes": 7050,
+      "sha256": "9b0c5ed958d837c84132b03dc3d2d79ecd6f7a56762334e242973e1c5ee27e6d"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/fba/files/magicbox_audioclock.h",
+      "bytes": 967,
+      "sha256": "752b64f3170fac02cd55114acb1871dd971634a05d4baf74d3b15c749877f5ef"
     },
     {
       "path": "meta-magicbox/recipes-games/fba/files/magicbox_direct_display.h",
-      "bytes": 4828,
-      "sha256": "a099baca7b6344c3d616f2d84c1d8bc349550ba6311b1c5d9648535fffe9c243"
+      "bytes": 5710,
+      "sha256": "d2f6363511077a9c446aa680e5f3bfbcf6a14aedcd52a5f1d6cee80cac0da91c"
     },
     {
       "path": "meta-magicbox/recipes-games/fba/files/magicbox_resample.h",
@@ -91,9 +1166,49 @@
       "sha256": "7e1795bb0453544a9f87675e5b07a9a1da14ebd714621f2e7e7f547906832d83"
     },
     {
+      "path": "meta-magicbox/recipes-games/fba/files/neo-compressed-sprites.h",
+      "bytes": 5523,
+      "sha256": "2c2fbdbebc04158880ab1d3b705129f9e62496a5e56d8527e79f527ff1b568ca"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/fba/files/neo-hot-pages-kof2003.h",
+      "bytes": 10426,
+      "sha256": "f49239a8f5143686b18de99e2c379ad5d5c0c306bb7c954304a333c3c8723f39"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/fba/files/neo-hot-pages-samsh5sp.h",
+      "bytes": 7849,
+      "sha256": "59de1f60ce2e6df323a958d484844a578a50b7162fb36c4eb8b8f30a13754319"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/fba/files/neo-hot-pages.h",
+      "bytes": 11103,
+      "sha256": "03eefbd23fb8b3de4e499d370bd3422b627d9751c3e70bde4f655b1c65c1f654"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/fba/files/neogeo-action-buttons.patch",
+      "bytes": 891,
+      "sha256": "330e3ac3901f27b56feabee1884303218c80a3ee2fbdda36ebabd19acb0b7081"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/fba/files/neogeo-c68k-stop.patch",
+      "bytes": 1002,
+      "sha256": "647c4365a185fa195c5d2b4786c7bde11d63125655d6cbcc4df7280e3b08247b"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/fba/files/neogeo-compressed-sprites.patch",
+      "bytes": 3375,
+      "sha256": "b847a1a152534d66df4a381b355a67142a90c51efe8cf9b3bb77865a32da07d4"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/fba/files/neogeo-deferred-render.patch",
+      "bytes": 17204,
+      "sha256": "f4d811145da9e5f005df0d15bfb5685cfb753247068d79b3a747e5f4e4fb9748"
+    },
+    {
       "path": "meta-magicbox/recipes-games/fba/files/neogeo-frontend.cpp",
-      "bytes": 20942,
-      "sha256": "82ffbbb93f3fba28ff5b99b74c6cb4e74843b0468cc8bd2b59397ed7686b1309"
+      "bytes": 31827,
+      "sha256": "003e3b52f3504929fcc323de6a0908aa7446975d2b5bdc0c217950510fc4b998"
     },
     {
       "path": "meta-magicbox/recipes-games/fba/files/neogeo-optimized.patch",
@@ -101,29 +1216,119 @@
       "sha256": "2b4849995aaab70ea2ed99bdaf66273a0add19a5a14885e4bc087fadcd2cb187"
     },
     {
+      "path": "meta-magicbox/recipes-games/fba/files/neogeo-power-raster.patch",
+      "bytes": 7350,
+      "sha256": "b3f10e20e95a5d12212696f5a5ca8b1d8caee224eb3ef290dfebab8fb0234b69"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/fba/files/neogeo-raster-compact.patch",
+      "bytes": 3466,
+      "sha256": "30f8d935af690d43933308bf311ffeae58e93388e0ff6bb61391ca79ac88516c"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/fba/files/neogeo-raster-timeline.patch",
+      "bytes": 23341,
+      "sha256": "8e1c7ecb27d295a2d9f4c2d5aacc75e238a8610b741387c24fd032289e907fd8"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/fba/files/neogeo-raster-visibility-cache.patch",
+      "bytes": 5592,
+      "sha256": "20747126b2d2acd348dcb396562c7a2b328a008f19a2e08b8017fd0ae476f468"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/fba/files/neogeo-rom-memory.patch",
+      "bytes": 7081,
+      "sha256": "fec18c70d3a65e2e50c1b7bcedd570bc885336d15f5b1acc20935abc684be529"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/fba/files/neogeo-rom-revisions.patch",
+      "bytes": 2151,
+      "sha256": "954be5a7d5c52142f2b6d67e9f1ecff37afa2d3f4a689cae31cbfec7f3c4eaf4"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/fba/files/neogeo-svc-paced.patch",
+      "bytes": 9875,
+      "sha256": "a7e93bbd69f0e68d1297e225c88ba50fca93eab428dc4a2748060b29e83bb133"
+    },
+    {
       "path": "meta-magicbox/recipes-games/fba/files/presentprotocol.h",
-      "bytes": 1292,
-      "sha256": "4b4824480a4c6ae8c6c7c9f093c4b32c4e264654af7d626d29975cfefcf776a9"
+      "bytes": 2408,
+      "sha256": "741a122e29e5b2c314bbc45619643fcb5094f9e8f9bb76e823b409aecd8f5b9e"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/fba/files/sega-c68k.gcda",
+      "bytes": 111612,
+      "sha256": "399e2fcca7b5f2b12fdfa02dbf103aeaf20e381b0bc47df9ba9510eabb09f10b"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/fba/files/sega-cz80.gcda",
+      "bytes": 26000,
+      "sha256": "a64330578eef7c798edff33975c1dd9b15ced891fe6f4feef1ae32f870285a79"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/fba/files/sega-frontend.cpp",
+      "bytes": 19973,
+      "sha256": "f9e1bf823670d57b5fa9eb32af638512f22f63d62a4809ec609e2d663dc7008a"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/fba/files/sega-optimized.patch",
+      "bytes": 712851,
+      "sha256": "9245db0467d1e4edacc2d4932247a77918d865c76c1a82130ff097c065326c9d"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/fba/magicbox-fba-atari_0.2.97.24.bb",
+      "bytes": 2253,
+      "sha256": "85afe337d8b20504b181b4bca1bc9188546dd540d95bd7f07ab685675f600b9a"
     },
     {
       "path": "meta-magicbox/recipes-games/fba/magicbox-fba-cps1_0.2.97.29.bb",
-      "bytes": 264,
-      "sha256": "cfb325e4da291548cd37bf3f6ad6446ddf041d7fd4dfa1afb8a5b39cf1514f6a"
+      "bytes": 1125,
+      "sha256": "13c78663cb254039480c498af78ee64742e3af6bcc016fef3b9eed71818b3f36"
     },
     {
       "path": "meta-magicbox/recipes-games/fba/magicbox-fba-cps2_0.2.97.29.bb",
-      "bytes": 264,
-      "sha256": "3cb479c230ee12c0f76879a2aa300ad0c47b83730e83cd0b28fdd51ad957889f"
+      "bytes": 1019,
+      "sha256": "1e8efe58048ad7d597ee6c69b2715c500aa61baf51086b38d5684274a1474825"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/fba/magicbox-fba-cps3_0.2.97.24.bb",
+      "bytes": 2069,
+      "sha256": "36360a34ddb8e6905a5e48b089327003fe914f318f207d7696dc767eb043878a"
     },
     {
       "path": "meta-magicbox/recipes-games/fba/magicbox-fba-neogeo_0.2.97.29.bb",
-      "bytes": 268,
-      "sha256": "903911aec8a3d51f5b0d89b73afee139d313609761fbb69da97c10194435c60b"
+      "bytes": 1693,
+      "sha256": "fd064d83bbcd5665bea9e4aa748359098e9e74052ef5a22eaabe136efc056d0b"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/fba/magicbox-fba-sega_0.2.97.24.bb",
+      "bytes": 2250,
+      "sha256": "d2ab60dbc877ecf59219b5c7f1ae1b969dc5b30475dab4d74cd720e5699074f3"
     },
     {
       "path": "meta-magicbox/recipes-games/fba/magicbox-fba.inc",
-      "bytes": 1754,
-      "sha256": "bce7c3552acde47561093f96e1106a06666f0597ab38c8447da75f0965a955e5"
+      "bytes": 2015,
+      "sha256": "b88780dc3ef478b669f3f5100c9694cd7dc4f9b13f332c695fb1bcb6a98d7d9c"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/magicbox-amiga-firmware/magicbox-amiga-firmware_1.0.bb",
+      "bytes": 1509,
+      "sha256": "0510c395596a6b2ed595acabc2a0bae54740e66a32853e444d66aae878c864ad"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/magicbox-gamepads/files/Makefile",
+      "bytes": 324,
+      "sha256": "e5d6258b87b53050c3c5e1ec99121794813a0914143fd4bb091b7c03a12b1839"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/magicbox-gamepads/files/magicbox-gamepads.conf",
+      "bytes": 14,
+      "sha256": "14f6db8339565a093e9065819e7558308d29a449cc30855ca1b21e1797f020ad"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/magicbox-gamepads/magicbox-gamepads_1.0.bb",
+      "bytes": 1129,
+      "sha256": "e17b14319640ecb7575c8e8f2a7ebf3c78eca9f74b373b636b888de4c2d0d855"
     },
     {
       "path": "meta-magicbox/recipes-games/magicbox-games/files/COPYING",
@@ -142,13 +1347,18 @@
     },
     {
       "path": "meta-magicbox/recipes-games/magicbox-games/files/frontend.cpp",
-      "bytes": 665,
-      "sha256": "73c8dec5372e94d4a322e86d577928a4d99e99140847bc97f2314308e023babf"
+      "bytes": 1095,
+      "sha256": "fbb56ec73a4a93b53235dc4a976448f04575a30aabbb83109b4407ede3d1c098"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/magicbox-games/files/gamecatalog.h",
+      "bytes": 2426,
+      "sha256": "a797886131a40017a0ecab2624e0b6674f03a8c3014aa7bef8d4f9962d9e7596"
     },
     {
       "path": "meta-magicbox/recipes-games/magicbox-games/files/gameprotocol.h",
-      "bytes": 1305,
-      "sha256": "cad03644a90e9de697f06acc1c6125c44b5a88df4fc31d600a39659caa1f2e3e"
+      "bytes": 1389,
+      "sha256": "5125effbfc4cdedf6f746b0f3c043ddecda8133570fb04d1ac8606e4da8a44dd"
     },
     {
       "path": "meta-magicbox/recipes-games/magicbox-games/files/indexed.h",
@@ -162,8 +1372,8 @@
     },
     {
       "path": "meta-magicbox/recipes-games/magicbox-games/magicbox-games_1.0.bb",
-      "bytes": 723,
-      "sha256": "97d8a906ec087438642389ba8c15a16e161dd8bf7c923ff32c2d43390b98abcb"
+      "bytes": 856,
+      "sha256": "e59a0f6287b89bebbb810ac0d372aeff43072a242ffebcbb4de9ae7b4ba9624c"
     },
     {
       "path": "meta-magicbox/recipes-games/magicbox-present/files/Makefile",
@@ -172,13 +1382,18 @@
     },
     {
       "path": "meta-magicbox/recipes-games/magicbox-present/files/magicbox_present.c",
-      "bytes": 21162,
-      "sha256": "983765364b418b1afbf16563c787066b04d81444e434004e81f53b412f910ee5"
+      "bytes": 34627,
+      "sha256": "df97803768632d3a6c48896c6568611d9e9bc3cd5249b2e80a816efd58a11ca2"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/magicbox-present/files/present-ack-history.h",
+      "bytes": 1119,
+      "sha256": "08787f97cbd12ec2898fe6a5a806b18ab75de1524ec6cd50f914e9acb5542318"
     },
     {
       "path": "meta-magicbox/recipes-games/magicbox-present/files/present_protocol.h",
-      "bytes": 1292,
-      "sha256": "4b4824480a4c6ae8c6c7c9f093c4b32c4e264654af7d626d29975cfefcf776a9"
+      "bytes": 3175,
+      "sha256": "dd7b5848fcf481038f61e7b94ff8ce9e120eb81dc5248c448e5a299af5418f8f"
     },
     {
       "path": "meta-magicbox/recipes-games/magicbox-present/files/present_sequence.h",
@@ -186,9 +1401,49 @@
       "sha256": "9f289d4994bfa719038d0dbf4a6256e675149e2c3e707a6f6a50b26fe343c9c9"
     },
     {
+      "path": "meta-magicbox/recipes-games/magicbox-present/files/scanlines.h",
+      "bytes": 2461,
+      "sha256": "d2730dc9c316b46775f7f3f2bebd8a9113ea44c09f7b9d9ba308d1f88c8df17e"
+    },
+    {
       "path": "meta-magicbox/recipes-games/magicbox-present/magicbox-present_1.0.bb",
-      "bytes": 457,
-      "sha256": "76a598bfb8d8214158dc0f830f36b31e75caebd3f6701dea0ada2615c8f7da5c"
+      "bytes": 511,
+      "sha256": "9b1ba70d3ee74a63eda645fa9054f625f7893e00b9e10c4ec233c4490ff54f39"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/openbor/files/disk-backed-startup-timeout.patch",
+      "bytes": 981,
+      "sha256": "d80d2caa79ee3ea5f1665b7961a2b2b921fc0c2a219848a5f3f08916c49ddfff"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/openbor/files/legacy-video-paths.patch",
+      "bytes": 1253,
+      "sha256": "b034a5337b00c8660dbe9cba4f9e765344dc3179d608aaae60c6747f95a7d803"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/openbor/files/lns-libretro.patch",
+      "bytes": 10032,
+      "sha256": "3d27a9f489274649a3a3f8737ba14d709ea2ecf922322bf49d99c5a3dabb9420"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/openbor/files/sorx-pak-signature.patch",
+      "bytes": 1019,
+      "sha256": "0a4cc5a937df86fc44fc19d597e97da1096e9b6fa617e9b24d46f3b3ce556243"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/openbor/files/startup-cache.patch",
+      "bytes": 43775,
+      "sha256": "1531d10cdd81cd84fcd746bb690a03465c9a9a55253ff61435236ba1da3f6b79"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/openbor/files/weapon-list-capacity.patch",
+      "bytes": 941,
+      "sha256": "2ee507c4aba242e1a88dc728433eabac95d9639bf74a09438b6a11184d838f52"
+    },
+    {
+      "path": "meta-magicbox/recipes-games/openbor/magicbox-openbor_6391.bb",
+      "bytes": 3490,
+      "sha256": "abf89a242df0d83883d08429dc5bd67e70f47ab524c007bcecfa47b6539c9fa0"
     },
     {
       "path": "meta-magicbox/recipes-magicbox/bootlogo/files/bootlogo",
@@ -232,8 +1487,8 @@
     },
     {
       "path": "meta-magicbox/recipes-magicbox/config/magicbox-config.bb",
-      "bytes": 2011,
-      "sha256": "2bfaa1373e43bb00dbeed7975e1a328e4035e190e2dbb3c0f86c139964d8a18f"
+      "bytes": 1985,
+      "sha256": "2a0ac25cce719c55f8f4c58504641ec8f6ff064be47377f9e1ccd5a354367915"
     },
     {
       "path": "meta-magicbox/recipes-openpli/e2openplugins/enigma2-plugin-extensions-openwebif.bbappend",
@@ -242,8 +1497,8 @@
     },
     {
       "path": "meta-magicbox/recipes-openpli/enigma2/enigma-info.bbappend",
-      "bytes": 964,
-      "sha256": "b43edc175ec92dae1cec8fbdfbc07019e985b871e234e3bd14bac2a9ae13cc64"
+      "bytes": 1042,
+      "sha256": "969f1ee36260589e6af78eca0bf88b44f97febf150b441e7daf723e7c207af5d"
     },
     {
       "path": "meta-magicbox/recipes-openpli/enigma2/enigma2-plugin-systemplugins-servicemp3.bbappend",
@@ -252,8 +1507,8 @@
     },
     {
       "path": "meta-magicbox/recipes-openpli/enigma2/enigma2.bbappend",
-      "bytes": 1283,
-      "sha256": "0e2c4c9e84045ba4d9fd125af33f59f984732390e036ffda836f907947c9c02a"
+      "bytes": 1637,
+      "sha256": "08724cde5501910fbd9af2ce797bef0bf9515231ff0b5650603adcbd4fbaaba6"
     },
     {
       "path": "meta-magicbox/recipes-openpli/enigma2/files/magicbox/assets/OFL.txt",
@@ -917,8 +2172,8 @@
     },
     {
       "path": "meta-magicbox/recipes-openpli/enigma2/files/magicbox/games.json",
-      "bytes": 73107,
-      "sha256": "c84867eb7a8e88f05e5995523145c11bbd094a152a94c770d29d189429173648"
+      "bytes": 74231,
+      "sha256": "aa65ba42e02414b39c1ad5ef4e04a09b1b9213fc24cef9eb7a8fa866951885c4"
     },
     {
       "path": "meta-magicbox/recipes-openpli/enigma2/files/magicbox/skin.xml",
@@ -927,8 +2182,8 @@
     },
     {
       "path": "meta-magicbox/recipes-openpli/enigma2/files/magicbox-native.patch",
-      "bytes": 440062,
-      "sha256": "44627ec99986c744c17272060814edb4e8c702ec0cd5cb1b30bc9d47e0d79411"
+      "bytes": 1171228,
+      "sha256": "d9ba260fedc65fabe5101fa639e7d46f2cf0a4114e0f36580b371e23ccc9a7d1"
     },
     {
       "path": "meta-magicbox/recipes-openpli/enigma2/files/magicbox-stream-cancel.patch",
@@ -967,8 +2222,8 @@
     },
     {
       "path": "meta-magicbox/recipes-openpli/images/magicbox-image.bb",
-      "bytes": 5037,
-      "sha256": "f3b7aa89a4b6f5735fa7f3093393785ab76f9ccfa52a2008dbab4eccf8d4d804"
+      "bytes": 6703,
+      "sha256": "9334c21e9615d549fd040851d4e637700ca660587c26f53e930df9ad8b6a1608"
     }
   ],
   "layers": {

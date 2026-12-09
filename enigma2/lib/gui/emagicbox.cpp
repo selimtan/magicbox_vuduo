@@ -3,6 +3,8 @@
 #include <lib/gui/emagicboxframe.h>
 #include <lib/gui/emagicboxdrawing.h>
 #include <lib/magicbox/model.h>
+#include <lib/magicbox/gamecatalog.h>
+#include <lib/magicbox/recompilecatalog.h>
 #include <lib/service/iservice.h>
 #include <lib/base/message.h>
 #include <lib/gdi/epng.h>
@@ -27,7 +29,8 @@ namespace {
 struct View { std::shared_ptr<Page> page; int index = 0; bool loaded = false; };
 using Clock = std::chrono::steady_clock;
 constexpr int TVPreviewDelayMs = 2000;
-constexpr int IPTVPreviewDelayMs = 500;
+constexpr int QuickPreviewDelayMs = 500;
+constexpr int GamePreviewDelayMs = 150;
 constexpr int FullscreenInfoMs = 3000;
 }
 struct eMagicBoxHome::State {
@@ -41,7 +44,8 @@ struct eMagicBoxHome::State {
 	std::map<std::string,ePtr<gPixmap>> icons;
 	std::deque<std::string> iconOrder;
 	int iconNext=0,iconWidth=0;
-	ePtr<gPixmap> background;
+	ePtr<gPixmap> gamePreviewFrame;
+	eRect gamePreviewFrameRect;
 	ePtr<gFont> font, small, title, star;
 	std::array<View, 7> views;
 	std::array<std::vector<View>, 7> histories;
@@ -52,6 +56,7 @@ struct eMagicBoxHome::State {
 	std::string waiting, message;
 	int tab = 0, backgroundWidth = 0;
 	bool active = false, fullscreen = false, playbackReady = false;
+	bool gamePreviewVisible = false;
 	bool directPlay = false;
 	bool infoVisible = false;
 	std::string playbackMessage="Yayın bekleniyor. Anten ve tuner ayarlarını kontrol edin.";
@@ -62,7 +67,11 @@ struct eMagicBoxHome::State {
 	~State() { metricsNotifier=0;if(metricsFd>=0)::close(metricsFd);model.shutdown(); }
 	View& view() { return views[tab]; }
 	const Row* current() const { const auto& v = views[tab]; return v.page && v.index >= 0 && v.index < static_cast<int>(v.page->rows.size()) ? &v.page->rows[v.index] : nullptr; }
-	int previewDelayMs() const { const auto row = current(); return tab == 1 || (row && row->group == "live") ? IPTVPreviewDelayMs : TVPreviewDelayMs; }
+	int previewDelayMs() const {
+		if (tab == 6) return GamePreviewDelayMs;
+		const auto row = current();
+		return tab == 1 || (row && row->group == "live") ? QuickPreviewDelayMs : TVPreviewDelayMs;
+	}
 	void deliver(std::shared_ptr<Page> result) { { std::lock_guard<std::mutex> guard(mutex); completed.push_back(std::move(result)); } pump.send(1); }
 	void cancelPreview(eMagicBoxHome* owner) { previewTimer->stop(); ++previewCancels; owner->requested(10); }
 };
@@ -96,6 +105,14 @@ int eMagicBoxHome::handleAction(int action) { return event(evtAction, nullptr, r
 int eMagicBoxHome::getTab() const { return m->tab; }
 int eMagicBoxHome::getSelection() const { return m->views[m->tab].index; }
 std::string eMagicBoxHome::getService() const { auto row = m->current(); return row ? m->model.service(*row) : ""; }
+std::string eMagicBoxHome::getGameVideo() const {
+	const auto row = m->current();
+	return m->tab == 6 && row ? row->gameVideo : "";
+}
+std::string eMagicBoxHome::getGameSnap() const {
+	const auto row = m->current();
+	return m->tab == 6 && row ? row->gameSnap : "";
+}
 std::string eMagicBoxHome::getGroup() const {auto row=m->current();return row?row->group:"";}
 std::string eMagicBoxHome::getName() const { auto row = m->current(); return row ? row->name : "Magic Box"; }
 std::string eMagicBoxHome::getMessage() const { return m->message; }
@@ -129,7 +146,7 @@ void eMagicBoxHome::setTab(int tab) {
 		if (tab == 4) requested(2);
 		else open(m->views[tab].page && !m->views[tab].page->key.empty() ? m->views[tab].page->key : tab == 0 ? "tv" : tab == 1 ? "iptv" : tab == 2 ? "media" : tab == 6 ? "games" : tab == 5 ? "nostalji" : "favorites");
 	}
-	requested(8);redraw(true); if (tab != 4 && tab != 2 && tab != 6) m->previewTimer->start(m->directPlay ? 0 : m->previewDelayMs(), true);
+	requested(8);redraw(true); if (m->active && tab != 4 && tab != 2) m->previewTimer->start(m->directPlay ? 0 : m->previewDelayMs(), true);
 }
 void eMagicBoxHome::setFullscreen(bool fullscreen) {
 	m->fullscreen = fullscreen; m->previewTimer->stop(); m->infoTimer->stop();
@@ -146,6 +163,21 @@ void eMagicBoxHome::setPlaybackState(bool available,const std::string& message) 
 	}
 	invalidate(m->fullscreen?gRegion::invalidRegion():gRegion(eRect(603*size().width()/1280,193*size().height()/720,640*size().width()/1280,362*size().height()/720)));
 }
+void eMagicBoxHome::setGamePreviewVisible(bool visible) {
+	if (m->gamePreviewVisible == visible) return;
+	m->gamePreviewVisible = visible;
+	if (m->gamePreviewFrame) return;
+	invalidate(eRect(603*size().width()/1280,193*size().height()/720,640*size().width()/1280,362*size().height()/720));
+}
+bool eMagicBoxHome::gamePreviewVisible() const { return m->gamePreviewVisible; }
+void eMagicBoxHome::setGamePreviewFrame(const ePtr<gPixmap> &frame, const eRect &rect) {
+	if (!frame && !m->gamePreviewFrame) return;
+	m->gamePreviewFrame = frame;
+	m->gamePreviewFrameRect = rect;
+	invalidate(eRect(603*size().width()/1280,193*size().height()/720,
+		640*size().width()/1280,362*size().height()/720));
+}
+bool eMagicBoxHome::gamePreviewHeld() const { return bool(m->gamePreviewFrame); }
 void eMagicBoxHome::showMessage(const std::string &message) { m->message = message; redraw(); }
 void eMagicBoxHome::setSettings(const std::string& rows) {
 	auto page = std::make_shared<Page>(); page->key = "settings"; page->title = "Settings";
@@ -165,7 +197,7 @@ void eMagicBoxHome::setSettings(const std::string& rows) {
 void eMagicBoxHome::open(const std::string& key, bool force) {
 	m->cancelPreview(this); m->message.clear();
 	if (key == "nostalji") m->directPlay = true;
-	if (!force) if (auto page = m->model.cached(key)) {
+	if (!force && !MagicBoxGames::liveLibrary(key)) if (auto page = m->model.cached(key)) {
 		m->waiting.clear(); m->view() = {page, 0, true}; requested(8);redraw(true); m->previewTimer->start(m->directPlay ? 0 : m->previewDelayMs(), true); return;
 	}
 	m->waiting = key;
@@ -199,7 +231,11 @@ void eMagicBoxHome::receive(const int&) {
 }
 void eMagicBoxHome::preview() {
 	auto row=m->current();
-	if (m->active && !m->fullscreen && m->tab != 4 && row && row->playable() && (row->group=="tv" || row->group=="live")) {
+	if (!m->active || m->fullscreen || !row) return;
+	if (m->tab == 6 && row->kind == "game-file") {
+		++m->previewRequests;
+		requested(17);
+	} else if (m->tab != 4 && row->playable() && (row->group=="tv" || row->group=="live")) {
 		const bool direct = m->tab == 5 && m->directPlay;
 		m->directPlay = false; ++m->previewRequests; requested(direct ? 1 : 0);
 	}
@@ -225,24 +261,34 @@ void eMagicBoxHome::navigate(int amount) {
 		}
 	}
 	if (m->fullscreen) { m->cancelPreview(this);m->fullscreen = false; requested(5);requested(8);redraw(true);m->previewTimer->start(m->previewDelayMs(),true); return; }
-	m->cancelPreview(this);
+	const auto row = m->current();
+	const bool browsingGames = m->tab == 6 && row && row->kind == "game-file";
+	if (!browsingGames) m->cancelPreview(this);
 	auto& view = m->view(); if (!view.page || view.page->rows.empty()) return;
 	int old = view.index, count = view.page->rows.size();
 	if (amount == -8 || amount == 8) {
 		const int page = std::max(0, std::min((count - 1) / 8, old / 8 + amount / 8));
 		view.index = std::min(page * 8 + old % 8, count - 1);
 	} else view.index = (view.index + amount + count * 8) % count;
-	redraw(old / 8 != view.index / 8, old);
+	const bool pageChanged = old / 8 != view.index / 8;
+	if (browsingGames && pageChanged) {
+		redraw();
+		prepareIcons();
+	} else {
+		redraw(pageChanged, old);
+	}
 	requested(8);
-	invalidate(eRect(603*size().width()/1280,193*size().height()/720,640*size().width()/1280,362*size().height()/720));
+	if (!browsingGames)
+		invalidate(eRect(603*size().width()/1280,193*size().height()/720,640*size().width()/1280,362*size().height()/720));
 	m->previewTimer->start(m->previewDelayMs(), true);
 }
 void eMagicBoxHome::selected() {
 	auto row = m->current(); if (!row) return;
 	m->previewTimer->stop();
+	if (row->kind == "game-file") { requested(15); return; }
 	if (!row->playable()) m->cancelPreview(this);
 	if (row->kind == "media-file") { requested(9); return; }
-	if (row->kind == "game-file") { requested(15); return; }
+	if (row->kind == "games-settings") { requested(16); return; }
 	if (row->playable()) { requested(1); return; }
 	if (row->kind == "login") { requested(3); return; }
 	if (row->kind == "nostalji-login") { requested(11); return; }
@@ -297,7 +343,6 @@ void eMagicBoxHome::paint(gPainter& p, const gRegion& region) {
 	if (!m->font || m->backgroundWidth != w) {
 		m->font = new gFont("MagicBox", 23 * h / 720); m->small = new gFont("MagicBox", 18 * h / 720); m->title = new gFont("MagicBox", 29 * h / 720);
 		m->star = new gFont("DejaVuSans", 27 * h / 720);
-		m->background = magicBoxBackground(w);
 		m->backgroundWidth = w; ++m->backgroundLoads;
 	}
 	auto fill = [&](int x, int y, int a, int b, unsigned color) { auto box=rect(x,y,a,b);if((region&box).empty())return;p.setForegroundColor(gRGB(color));p.fill(box); };
@@ -325,7 +370,7 @@ void eMagicBoxHome::paint(gPainter& p, const gRegion& region) {
 		}
 		p.clippop();finishPaint();return;
 	}
-	if (m->background) p.blit(m->background, ePoint(0, 0)); else fill(0, 0, 1280, 720, 0x000718);
+	if (auto *background = magicBoxBackground(w)) p.blit(background, ePoint(0, 0)); else fill(0, 0, 1280, 720, 0x000718);
 	fill(30, 125, 1220, 46, 0x06132f);
 	for (const auto& tab : MagicBoxDrawing::tabs) {
 		if (tab.id == m->tab) MagicBoxDrawing::selectedTab(p, tab.x, tab.width, w, h);
@@ -340,7 +385,11 @@ void eMagicBoxHome::paint(gPainter& p, const gRegion& region) {
 		if (!page || start + i >= static_cast<int>(page->rows.size())) continue;
 		const auto& row = page->rows[start + i];
 		fill(39, y, 5, 50, selected ? 0xffdc41 : 0x17375a); fill(50, y + 6, 66, 38, 0x132a46);
-		text(50, y + 5, 66, 40, row.kind=="game-file" ? "FBA" : row.kind=="media-file" ? "MEDYA" : row.playable() ? (row.group == "tv" ? "TV" : row.group == "live" ? "LIVE" : "VOD") : "▸", 0x8fc9e7, row.playable() || row.kind=="media-file" || row.kind=="game-file" ? 1 : 3, 1);
+		const char *label = row.kind == "game-file"
+			? (row.group == MagicBoxRecompile::Category ? "C++" : row.group == "amiga" ? "AMIGA" : row.group == "c64" ? "C64" : MagicBoxGames::snes(row.group) ? "SNES" : MagicBoxGames::megaDrive(row.group) ? "MD" : MagicBoxGames::openbor(row.group) ? "PAK" : "FBA")
+			: row.kind == "media-file" ? "MEDYA"
+			: row.playable() ? (row.group == "tv" ? "TV" : row.group == "live" ? "LIVE" : "VOD") : "▸";
+		text(50, y + 5, 66, 40, label, 0x8fc9e7, row.playable() || row.kind=="media-file" || row.kind=="game-file" ? 1 : 3, 1);
 		auto icon=m->icons.find(row.picon);if(!(region&rect(50,y+4,66,42)).empty() && icon!=m->icons.end() && icon->second)p.blit(icon->second,ePoint(50*w/1280,(y+4)*h/720),eRect(),gPainter::BT_ALPHABLEND);
 		text(135, y + 3, 44, 44, std::to_string(start + i + 1), selected ? 0xffdc41 : 0xa1bfd3);
 		text(184, y + 3, 340, 44, row.name, 0xedf6ff);
@@ -349,13 +398,24 @@ void eMagicBoxHome::paint(gPainter& p, const gRegion& region) {
 	}
 	fill(600, 190, 646, 368, 0x36dfff); fill(603, 193, 640, 362, 0xff000000);
 	auto row = m->current();
-	if (!row || !row->playable() || !m->playbackReady) {
+	const bool game = row && row->kind == "game-file";
+	const bool showVideo = row && (game ? m->gamePreviewVisible : row->playable() && m->playbackReady);
+	if (game && m->gamePreviewFrame) {
+		fill(603, 193, 640, 362, 0x00000000);
+		if (!(region & m->gamePreviewFrameRect).empty())
+			p.blitScale(m->gamePreviewFrame, m->gamePreviewFrameRect);
+	} else if (game && !showVideo) {
+		fill(603, 193, 640, 362, 0x00000000);
+	} else if (!game && !showVideo) {
 		fill(603, 193, 640, 362, 0x050d22);
 		text(628, 290, 590, 60, row && (row->playable() || row->group=="media")?row->name:page ? page->title : "Magic Box", 0xedf6ff, 2, 1);
-		if (!row || !row->playable()) text(628, 356, 590, 68, m->message.empty() ? row && (row->kind=="media-file" || row->kind=="game-file") ? "OK ile oynat" : "OK ile aç" : m->message, 0xabc9dc, 1, 1);
+		if (!row || !row->playable()) text(628, 356, 590, 68, m->message.empty() ? row && row->kind=="media-file" ? "OK ile oynat" : "OK ile aç" : m->message, 0xabc9dc, 1, 1);
 	}
-	text(608, 568, 638, 43, row ? row->name : page ? page->title : "Magic Box", 0xedf6ff, 2);
-	text(609, 613, 635, 29, m->message.empty() ? (row ? row->detail : "") : m->message, 0xa8cde5, 1);
+	if (!game)
+		text(608, 568, 638, 43, row ? row->name : page ? page->title : "Magic Box", 0xedf6ff, 2);
+	text(609, game ? 568 : 613, 635, 29, m->message.empty() ? (row && !game ? row->detail : "") : m->message, 0xa8cde5, 1);
+	if (game && MagicBoxGames::computer(row->group))
+		text(609, 613, 635, 29, "İlk ekranı kaydet: oyunda Duraklat → Sarı", 0xffdc41, 1);
 	fill(40, 618, 260, 32, 0x081d3c);
 	text(40, 618, 260, 32, page && !page->rows.empty() ? std::to_string(view.index + 1) + " / " + std::to_string(page->rows.size()) : "0 / 0", 0xedf6ff, 1, 1);
 	fill(0, 663, 1280, 2, 0x32dcff); fill(0, 665, 1280, 55, 0x06162e);
@@ -389,6 +449,8 @@ std::string eMagicBoxHome::getMetrics() const {
 	json_object_object_add(root,"selected_favorite",json_object_new_boolean(favorite));
 	json_object_object_add(root, "fullscreen", json_object_new_boolean(m->fullscreen));
 	json_object_object_add(root, "playback_ready", json_object_new_boolean(m->playbackReady));
+	json_object_object_add(root, "game_preview_visible", json_object_new_boolean(m->gamePreviewVisible));
+	json_object_object_add(root, "game_preview_held", json_object_new_boolean(gamePreviewHeld()));
 	json_object_object_add(root, "fullscreen_info_visible", json_object_new_boolean(m->fullscreen && m->infoVisible));
 	json_object_object_add(root, "fullscreen_info_timeout_ms", json_object_new_int(FullscreenInfoMs));
 	json_object_object_add(root, "loading", json_object_new_boolean(!m->waiting.empty()));

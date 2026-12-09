@@ -1,0 +1,21 @@
+{
+  "compiler": "mipsel-oe-linux-gcc 10.3.0",
+  "profile_sha256": "8173fd6966e5ef1e35454afbd7ac19631ff011e0095461eafa4116e2efd4a2df",
+  "source_revision": "e3f3ae46f120228b74d41e2b2862f1fbf1d7eb5b",
+  "training": "Six independent 6000-frame runs: gigawing, mvsc, ddsom, sfa2, ssf2t, sfa. Includes initialization, attract and synthetic native game input; not a receiver FPS measurement.",
+  "training_frames": 36000,
+  "rom_or_bios_bytes_included": false,
+  "source_files": {
+    "src/cpu/c68k/c68k.c": "df4696e8947ab7bacb534b7de01eaf91e3aab5d59ae60797c4577bccbf6be1f7",
+    "src/cpu/c68k/c68k.h": "37aacbf7831d32169bd181bccc5235b04b4f99b0057597ee29155d56d16df57d",
+    "src/cpu/c68k/c68kmacro.h": "ccfee4bbacdd1e0fee55236492f78faf0b1026560ef228874e54e9aa88f19848",
+    "src/cpu/c68k/magicbox_fastmem.h": "063ad525d65024533d3181f738d477c1e1f75abc365fca5635033feecc97ca70",
+    "src/cpu/c68k/magicbox_taskpoll.h": "88f2eaffb02b68d5f0bf1bb22ff6fa22d4381917d5c18021f0c1153a05f4a792"
+  },
+  "validation": {
+    "cpu_register_ram_and_cycle_boundary_cases": 2121480,
+    "word_memory_alignment_callback_and_address_cases": 393600,
+    "games_compared_exact_pixel_pcm_and_scanned_state": 6,
+    "frames_per_game": 6000
+  }
+}

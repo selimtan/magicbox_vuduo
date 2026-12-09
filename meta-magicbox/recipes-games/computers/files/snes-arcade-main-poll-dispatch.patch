@@ -1,0 +1,136 @@
+--- a/source/cpuops.c
++++ b/source/cpuops.c
+@@ -4320,6 +4320,53 @@
+       MB_DRACULA_OP(OpD0);
+    } while (++steps < 8 && CPU.PC == loop && mbDraculaCanContinue());
+ }
++enum MBPollingOperation { PollCompareNotEqual, PollCompareEqual, PollLoadPlus, PollLoadEqual };
++unsigned mbArcadePollDispatches;
++
++static INLINE void mbPollCompareNotEqual(uint8_t *start)
++{
++   unsigned steps = 0;
++   do
++   {
++      MB_DRACULA_OP(OpCDM1);
++      if (!mbDraculaCanContinue()) return;
++      MB_DRACULA_OP(OpD0);
++   } while (++steps < 8 && CPU.PC == start && mbDraculaCanContinue());
++}
++
++static INLINE void mbPollCompareEqual(uint8_t *start)
++{
++   unsigned steps = 0;
++   do
++   {
++      MB_DRACULA_OP(OpCDM1);
++      if (!mbDraculaCanContinue()) return;
++      MB_DRACULA_OP(OpF0);
++   } while (++steps < 8 && CPU.PC == start && mbDraculaCanContinue());
++}
++
++static INLINE void mbPollLoadPlus(uint8_t *start)
++{
++   unsigned steps = 0;
++   do
++   {
++      MB_DRACULA_OP(OpADM1);
++      if (!mbDraculaCanContinue()) return;
++      MB_DRACULA_OP(Op10);
++   } while (++steps < 8 && CPU.PC == start && mbDraculaCanContinue());
++}
++
++static INLINE void mbPollLoadEqual(uint8_t *start)
++{
++   unsigned steps = 0;
++   do
++   {
++      MB_DRACULA_OP(OpADM1);
++      if (!mbDraculaCanContinue()) return;
++      MB_DRACULA_OP(OpF0);
++   } while (++steps < 8 && CPU.PC == start && mbDraculaCanContinue());
++}
++
+ #undef MB_DRACULA_OP
+ 
+ #include "cpuexec.c"
+--- a/source/cpuexec.c
++++ b/source/cpuexec.c
+@@ -315,6 +315,29 @@
+    const bool dracula = Memory.CalculatedSize >= 0x423 &&
+       !memcmp(idle, idle_program, sizeof(idle_program)) &&
+       !memcmp(countdown, count_program, sizeof(count_program));
++   static const struct { unsigned offset; uint8_t program[5]; enum MBPollingOperation op; } loops[] = {
++      {0x30847, {0xcd, 0x40, 0x21, 0xd0, 0xfb}, PollCompareNotEqual},
++      {0x205bd, {0xcd, 0x05, 0x0c, 0xf0, 0xfb}, PollCompareEqual},
++      {0x37, {0xad, 0x10, 0x42, 0x10, 0xfb}, PollLoadPlus},
++      {0x74b39, {0xcd, 0x40, 0x21, 0xd0, 0xfb}, PollCompareNotEqual},
++      {0xd8, {0xad, 0x60, 0x18, 0xf0, 0xfb}, PollLoadEqual},
++      {0xe25, {0xcd, 0x40, 0x21, 0xd0, 0xfb}, PollCompareNotEqual},
++      {0xb03, {0xcd, 0x40, 0x21, 0xd0, 0xfb}, PollCompareNotEqual},
++   };
++   struct { uint8_t *start; enum MBPollingOperation op; } active[3];
++   unsigned active_count = 0;
++   unsigned index;
++   for (index = 0; index < sizeof(loops) / sizeof(loops[0]); ++index)
++   {
++      const unsigned offset = loops[index].offset;
++      if (active_count < sizeof(active) / sizeof(active[0]) &&
++          Memory.CalculatedSize >= offset + sizeof(loops[index].program) &&
++          !memcmp(Memory.ROM + offset, loops[index].program, sizeof(loops[index].program)))
++      {
++         active[active_count].start = Memory.ROM + offset;
++         active[active_count++].op = loops[index].op;
++      }
++   }
+ #ifdef LAGFIX
+    do
+    {
+@@ -368,9 +391,29 @@
+             mbDraculaCountdown(countdown);
+          else
+          {
+-            CPU.PCAtOpcodeStart = CPU.PC;
+-            CPU.Cycles += CPU.MemSpeed;
+-            (*ICPU.S9xOpcodes [*CPU.PC++].S9xOpcode)();
++            unsigned index = 0;
++            if (active_count && CheckMemory())
++               while (index < active_count && CPU.PC != active[index].start)
++                  ++index;
++            else
++               index = active_count;
++            if (index < active_count)
++            {
++               ++mbArcadePollDispatches;
++               switch (active[index].op)
++               {
++                  case PollCompareNotEqual: mbPollCompareNotEqual(active[index].start); break;
++                  case PollCompareEqual: mbPollCompareEqual(active[index].start); break;
++                  case PollLoadPlus: mbPollLoadPlus(active[index].start); break;
++                  case PollLoadEqual: mbPollLoadEqual(active[index].start); break;
++               }
++            }
++            else
++            {
++               CPU.PCAtOpcodeStart = CPU.PC;
++               CPU.Cycles += CPU.MemSpeed;
++               (*ICPU.S9xOpcodes [*CPU.PC++].S9xOpcode)();
++            }
+          }
+          DO_HBLANK_CHECK_NoSFX();
+ 
+--- a/libretro.c
++++ b/libretro.c
+@@ -471,10 +471,12 @@
+ 
+ #include <stdio.h>
+ extern unsigned mbDraculaDispatches;
++extern unsigned mbArcadePollDispatches;
+ 
+ void retro_deinit(void)
+ {
+    fprintf(stderr, "SNES_DRACULA_DISPATCHES %u\n", mbDraculaDispatches);
++   fprintf(stderr, "SNES_ARCADE_POLL_DISPATCHES %u\n", mbArcadePollDispatches);
+    mbFinishRaster();
+    mbReportFixedPalette();
+    if (Settings.SPC7110)

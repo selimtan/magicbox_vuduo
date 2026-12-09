@@ -1,0 +1,557 @@
+--- a/src/burn/drv/neogeo/neo_sprite.cpp
++++ b/src/burn/drv/neogeo/neo_sprite.cpp
+@@ -1,5 +1,7 @@
+ #include <stdio.h>
++#include <algorithm>
+ #include "neogeo.h"
++#include "mb-neo-deferred.h"
+ 
+ UINT8* NeoZoomROM;
+ 
+@@ -40,11 +42,95 @@
+ static 	UINT16 BankAttrib01, BankAttrib02, BankAttrib03;
+ 
+ 
++static MBNeo::DrawView view;
++#define pBurnDraw (view.pixels)
++#define NeoGraphicsRAM (view.graphics)
++#define NeoPalette (view.palette)
++#define nBurnLayer (view.layers)
++#define nBurnBpp (view.bpp)
++#define NeoSpriteROMActive (view.sprite)
++#define NeoTileAttribActive (view.tiles)
++#define NeoZoomROM (view.zoom)
++#define nNeoTileMaskActive (view.spriteMask)
++#define nNeoScreenWidth (view.screenWidth)
++#define nNeoSpriteFrame (view.animation)
++#define nSliceStart (view.sliceStart)
++#define nSliceEnd (view.sliceEnd)
+ // Include the tile rendering functions
+ #include "mb_neo_row_cache.h"
+ #include "neo_sprite_func.h"
+ 
+-INT32 NeoRenderSprites(void)
++static const UINT8 *linearZoomROM;
++static bool linearZoomVerified;
++
++static void inspectLinearZoom() {
++    if (linearZoomROM == NeoZoomROM) return;
++    linearZoomROM = NeoZoomROM;
++    linearZoomVerified = NeoZoomROM != nullptr;
++    if (linearZoomVerified)
++        for (unsigned row = 0; row < 256; ++row)
++            linearZoomVerified &= NeoZoomROM[0xff00 + row] == row;
++}
++
++template<bool Mirror> static inline void plotLinearRow(UINT16 *out,const UINT32 *data,const UINT32 *colors) {
++    for (unsigned group = 0; group < 2; ++group) {
++        UINT32 pixels = data[group];
++        #pragma GCC unroll 8
++        for (unsigned lane = 0; lane < 8; ++lane) {
++            const unsigned color = pixels & 15;
++            if (color) {
++                const unsigned column = group * 8 + lane;
++                out[Mirror ? 15 - column : column] = colors[color];
++            }
++            pixels >>= 4;
++        }
++    }
++}
++
++static void drawLinearColumn() {
++    const INT32 lineCount = nBankSize >= 32 ? 512 : nBankSize * 16;
++    const INT32 pitch = nNeoScreenWidth;
++    for (INT32 line = 0; line < lineCount;) {
++        const INT32 y = (nBankYPos + line) & 511;
++        if (y < nSliceStart) {
++            line += nSliceStart - y;
++            continue;
++        }
++        if (y >= nSliceEnd) {
++            line += 512 - y + nSliceStart;
++            continue;
++        }
++        const INT32 limit = std::min(lineCount,line + nSliceEnd - y);
++        auto *out = reinterpret_cast<UINT16 *>(pBurnDraw) + (y - 16) * pitch + nBankXPos;
++        while (line < limit) {
++            const INT32 row = line & 15;
++            const INT32 amount = std::min(limit - line,16 - row);
++            const INT32 tile = line >> 4;
++            const UINT16 attributes = pBank[2 * tile + 1];
++            unsigned index = (pBank[2 * tile] + ((attributes & 0xf0) << 12)) & nNeoTileMaskActive;
++            if (attributes & 8)
++                index = (index & ~7u) | nNeoSpriteFrame08;
++            else if (attributes & 4)
++                index = (index & ~3u) | nNeoSpriteFrame04;
++            if (!NeoTileAttribActive[index]) {
++                const auto *data = reinterpret_cast<const UINT32 *>(NeoSpriteROMActive + index * 128);
++                const auto *colors = NeoPalette + ((attributes & 0xff00) >> 4);
++                for (INT32 j = 0; j < amount; ++j) {
++                    const INT32 source = (attributes & 2) ? 15 - (row + j) : row + j;
++                    const UINT32 *pixels = data + 2 * source;
++                    if (attributes & 1)
++                        plotLinearRow<true>(out + j * pitch,pixels,colors);
++                    else
++                        plotLinearRow<false>(out + j * pitch,pixels,colors);
++                }
++            }
++            out += amount * pitch;
++            line += amount;
++        }
++    }
++}
++
++static int drawMapped()
+ {
+ 	if (nLastBPP != nBurnBpp )
+    {
+@@ -56,12 +142,13 @@
+ 	if (!NeoSpriteROMActive || !(nBurnLayer & 1))
+ 		return 0;
+ 
++	if (view.fastColumns) inspectLinearZoom();
+ 	nNeoSpriteFrame04 = nNeoSpriteFrame & 3;
+ 	nNeoSpriteFrame08 = nNeoSpriteFrame & 7;
+ 	
+ 	// ssrpg hack! - NeoCD/SDL
+ 	INT32 nStart = 0;
+-	if (SekReadWord(0x108) == 0x0085) {
++	if (view.boardId == 0x0085) {
+ 		UINT16 *vidram = (UINT16*)NeoGraphicsRAM;
+ 
+ 	   	if ((vidram[0x8202] & 0x40) == 0 && (vidram[0x8203] & 0x40) != 0) {
+@@ -102,7 +189,11 @@
+ 			}
+ 
+ 			if (nBankXPos >= 0 && nBankXPos < (nNeoScreenWidth - nBankXZoom - 1)) {
+-				RenderBank[nBankXZoom]();
++                if (view.fastColumns && linearZoomVerified && nBurnBpp == 2 && nBankXZoom == 15 && nBankYZoom == 255 &&
++                    nSliceStart >= 16 && nSliceEnd <= 240)
++                    drawLinearColumn();
++                else
++                    RenderBank[nBankXZoom]();
+ 			} else {
+ 				if (nBankXPos >= -nBankXZoom && nBankXPos < nNeoScreenWidth) {
+ 					RenderBank[nBankXZoom + 16]();
+@@ -112,6 +203,48 @@
+ 	}
+ 
+ 	return 0;
++}
++
++#undef pBurnDraw
++#undef NeoGraphicsRAM
++#undef NeoPalette
++#undef nBurnLayer
++#undef nBurnBpp
++#undef NeoSpriteROMActive
++#undef NeoTileAttribActive
++#undef NeoZoomROM
++#undef nNeoTileMaskActive
++#undef nNeoScreenWidth
++#undef nNeoSpriteFrame
++#undef nSliceStart
++#undef nSliceEnd
++
++void MBNeo::captureSprites(DrawView &draw) {
++    draw.pixels=pBurnDraw;
++    draw.graphics=NeoGraphicsRAM;
++    draw.palette=NeoPalette;
++    draw.layers=nBurnLayer;
++    draw.bpp=nBurnBpp;
++    draw.sprite=NeoSpriteROMActive;
++    draw.tiles=NeoTileAttribActive;
++    draw.zoom=NeoZoomROM;
++    draw.spriteMask=nNeoTileMaskActive;
++    draw.screenWidth=nNeoScreenWidth;
++    draw.animation=nNeoSpriteFrame;
++    draw.sliceStart=nSliceStart;
++    draw.sliceEnd=nSliceEnd;
++    draw.boardId=SekReadWord(0x108);
++    draw.fastColumns=MBNeo::active();
++}
++int MBNeo::drawSprites(DrawView &draw) {
++    view=draw;
++    return drawMapped();
++}
++INT32 NeoRenderSprites(void) {
++    MBNeo::wait();
++    MBNeo::DrawView draw;
++    MBNeo::captureSprites(draw);
++    return MBNeo::drawSprites(draw);
+ }
+ 
+ void NeoUpdateSprites(INT32 nOffset, INT32 nSize)
+@@ -206,6 +339,7 @@
+ 
+ void NeoExitSprites(INT32 nSlot)
+ {
++	linearZoomROM = nullptr;
+ 	BurnFree(NeoTileAttrib[nSlot]);
+ 	NeoTileAttribActive = NULL;
+ }
+--- a/src/burn/drv/neogeo/neo_text.cpp
++++ b/src/burn/drv/neogeo/neo_text.cpp
+@@ -1,4 +1,5 @@
+ #include "neogeo.h"
++#include "mb-neo-deferred.h"
+ 
+ UINT8* NeoTextROMBIOS;
+ UINT8* NeoTextROM[MAX_SLOT];
+@@ -27,6 +28,22 @@
+ 
+ static INT32 nMinX, nMaxX;
+ 
++static MBNeo::DrawView view;
++#define pBurnDraw (view.pixels)
++#define NeoGraphicsRAM (view.graphics)
++#define NeoPalette (view.palette)
++#define nBurnLayer (view.layers)
++#define nBurnBpp (view.bpp)
++#define NeoTextROMCurrent (view.text)
++#define NeoTextROMBIOS (view.biosText)
++#define NeoTextTileAttribActive (view.textTags)
++#define NeoTextTileAttribBIOS (view.biosTags)
++#define bBIOSTextROMEnabled (view.useBiosText)
++#define nMinX (view.minX)
++#define nMaxX (view.maxX)
++#define nBankLookupAddress (view.textBankAddress)
++#define nBankLookupShift (view.textBankShift)
++#define nBurnPitch (view.pitch)
+ #define BPP 16
+  #include "neo_text_render.h"
+ #undef BPP
+@@ -39,7 +56,8 @@
+  #include "neo_text_render.h"
+ #undef BPP
+ 
+-INT32 NeoRenderText()
++
++static int drawMapped()
+ {
+ 	INT32 x, y;
+ 	UINT8* pTextROM;
+@@ -72,13 +90,13 @@
+ 		}
+ 	}
+ 
+-	if (!bBIOSTextROMEnabled && nBankswitch[nNeoActiveSlot]) {
++	if (!bBIOSTextROMEnabled && view.textBankMode) {
+ 
+ 		if (!NeoTextROMCurrent) {
+ 			return 0;
+ 		}
+ 
+-		if (nBankswitch[nNeoActiveSlot] == 1) {
++		if (view.textBankMode == 1) {
+ 
+ 			// Garou, Metal Slug 3, Metal Slug 4
+ 
+@@ -161,6 +179,51 @@
+ 	return 0;
+ }
+ 
++#undef pBurnDraw
++#undef NeoGraphicsRAM
++#undef NeoPalette
++#undef nBurnLayer
++#undef nBurnBpp
++#undef NeoTextROMCurrent
++#undef NeoTextROMBIOS
++#undef NeoTextTileAttribActive
++#undef NeoTextTileAttribBIOS
++#undef bBIOSTextROMEnabled
++#undef nMinX
++#undef nMaxX
++#undef nBankLookupAddress
++#undef nBankLookupShift
++#undef nBurnPitch
++
++void MBNeo::captureText(DrawView &draw) {
++    draw.pixels=pBurnDraw;
++    draw.graphics=NeoGraphicsRAM;
++    draw.palette=NeoPalette;
++    draw.layers=nBurnLayer;
++    draw.bpp=nBurnBpp;
++    draw.text=NeoTextROMCurrent;
++    draw.biosText=NeoTextROMBIOS;
++    draw.textTags=NeoTextTileAttribActive;
++    draw.biosTags=NeoTextTileAttribBIOS;
++    draw.useBiosText=bBIOSTextROMEnabled;
++    draw.minX=nMinX;
++    draw.maxX=nMaxX;
++    draw.pitch=nBurnPitch;
++    draw.textBankMode=nBankswitch[nNeoActiveSlot];
++    memcpy(draw.textBankAddress,nBankLookupAddress,sizeof(draw.textBankAddress));
++    memcpy(draw.textBankShift,nBankLookupShift,sizeof(draw.textBankShift));
++}
++int MBNeo::drawText(DrawView &draw) {
++    view=draw;
++    return drawMapped();
++}
++INT32 NeoRenderText() {
++    MBNeo::wait();
++    MBNeo::DrawView draw;
++    MBNeo::captureText(draw);
++    return MBNeo::drawText(draw);
++}
++
+ void NeoExitText(INT32 nSlot)
+ {
+ 	BurnFree(NeoTextTileAttribBIOS);
+--- a/src/burn/drv/neogeo/neo_run.cpp
++++ b/src/burn/drv/neogeo/neo_run.cpp
+@@ -63,6 +63,7 @@
+ #include "neogeo.h"
+ #include "cd_interface.h"
+ #include "burn_ym2610.h"
++#include "mb-neo-deferred.h"
+ #include "bitswap.h"
+ 
+ extern "C" UINT8 *magicboxNeoMapBuffer(size_t bytes, const char *purpose);
+@@ -4369,17 +4370,20 @@
+ 		}
+ 	}
+ 
+-	if (bRenderImage)
+-   {
+-		if (nSliceEnd < 240)
+-      {
+-			nSliceStart = nSliceEnd;
+-			nSliceEnd = 240;
+-			nSliceSize = nSliceEnd - nSliceStart;
+-			NeoRenderSprites();										// Render sprites
+-		}
+-		NeoRenderText();											// Render text layer
+-	}
++    if (bRenderImage) {
++        bool deferred = false;
++        if (nSliceEnd < 240) {
++            nSliceStart = nSliceEnd;
++            nSliceEnd = 240;
++            nSliceSize = nSliceEnd - nSliceStart;
++            // Prior partial raster output remains in this frame's own pixels.
++            deferred = MBNeo::capture();
++            if (!deferred)
++                NeoRenderSprites();
++        }
++        if (!deferred)
++            NeoRenderText();
++    }
+ 
+ 	nIRQAcknowledge &= ~4;
+ 	SekSetIRQLine(nVBLankIRQ, SEK_IRQSTATUS_ACK);
+--- /dev/null
++++ b/src/burn/drv/neogeo/mb-neo-deferred.h
+@@ -0,0 +1,35 @@
++#pragma once
++#include <cstdint>
++#include <cstddef>
++#include <vector>
++
++namespace MBNeo {
++struct DrawView {
++    uint8_t *pixels{}, *graphics{}, *sprite{}, *tiles{}, *zoom{};
++    uint32_t *palette{};
++    unsigned spriteMask{}, boardId{};
++    int screenWidth{}, layers{}, animation{}, bpp{}, pitch{}, sliceStart{}, sliceEnd{};
++    uint8_t *text{}, *biosText{};
++    int8_t *textTags{}, *biosTags{};
++    bool useBiosText{}, fastColumns{};
++    int textBankMode{}, minX{}, maxX{};
++    int textBankAddress[40]{}, textBankShift[40]{};
++};
++
++void captureSprites(DrawView &);
++void captureText(DrawView &);
++int drawSprites(DrawView &);
++int drawText(DrawView &);
++
++using Present = void (*)(const void *,unsigned,unsigned,size_t,unsigned);
++void start(Present);
++using PresentOwned = void (*)(std::vector<uint16_t> &, unsigned, unsigned, unsigned);
++void startOwned(PresentOwned);
++uint8_t *begin(unsigned width,unsigned height);
++bool capture();
++void submit();
++void wait();
++void stop() noexcept;
++unsigned published();
++bool active();
++}
+--- /dev/null
++++ b/src/burn/drv/neogeo/mb-neo-deferred.cpp
+@@ -0,0 +1,144 @@
++#include "mb-neo-deferred.h"
++#include <cstring>
++#include <utility>
++#include <condition_variable>
++#include <cstdio>
++#include <exception>
++#include <memory>
++#include <mutex>
++#include <stdexcept>
++#include <thread>
++#include <vector>
++
++extern uint8_t *NeoGraphicsRAM;
++extern uint32_t *NeoPalette;
++extern int nBurnBpp;
++extern "C" void magicboxNeoPinRenderer();
++
++namespace MBNeo {
++namespace {
++    constexpr unsigned QueueSize=2;
++    struct Frame {
++        std::vector<uint16_t> pixels;
++        uint8_t graphics[0x10b00];
++        uint32_t palette[4096];
++        DrawView draw;
++        unsigned width{},height{},sequence{};
++        bool deferred{};
++    };
++    class Pipeline {
++        Frame slots[QueueSize];
++        unsigned head{}, tail{}, queued{}, sequence{};
++        Frame *producer{};
++        Present video;
++        PresentOwned transfer;
++        bool closed{};
++        std::exception_ptr error;
++        std::mutex mutex;
++        std::condition_variable event;
++        std::thread worker;
++
++        void work() {
++            try {
++                magicboxNeoPinRenderer();
++                for (;;) {
++                    Frame *slot;
++                    {
++                        std::unique_lock<std::mutex> lock(mutex);
++                        event.wait(lock,[&]{return queued||closed;});
++                        if (!queued)
++                            return;
++                        slot=&slots[head];
++                    }
++                    if (slot->deferred) {
++                        drawSprites(slot->draw);
++                        drawText(slot->draw);
++                    }
++                    if (transfer)
++                        transfer(slot->pixels,slot->width,slot->height,slot->sequence);
++                    else
++                        video(slot->pixels.data(),slot->width,slot->height,slot->width*2,slot->sequence);
++                    {
++                        std::lock_guard<std::mutex> lock(mutex);
++                        head=(head+1)%QueueSize;
++                        --queued;
++                    }
++                    event.notify_all();
++                }
++            } catch (...) {
++                std::lock_guard<std::mutex> lock(mutex);
++                error=std::current_exception();
++                event.notify_all();
++            }
++        }
++        void check() const {
++            if (error)
++                std::rethrow_exception(error);
++        }
++    public:
++        Pipeline(Present emit, PresentOwned take):video(emit),transfer(take),worker([this]{work();}) {}
++        ~Pipeline() {
++            {
++                std::lock_guard<std::mutex> lock(mutex);
++                closed=true;
++            }
++            event.notify_all();
++            worker.join();
++        }
++        uint8_t *begin(unsigned w,unsigned h) {
++            std::unique_lock<std::mutex> lock(mutex);
++            event.wait(lock,[&]{return queued<QueueSize||error;});
++            check();
++            if (producer || !w || !h || w>512 || h>512)
++                throw std::runtime_error("Neo Geo draw buffer sequence");
++            producer=&slots[tail];
++            producer->width=w;
++            producer->height=h;
++            producer->sequence=sequence+1;
++            producer->deferred=false;
++            producer->pixels.resize(w*h);
++            return reinterpret_cast<uint8_t *>(producer->pixels.data());
++        }
++        bool capture() {
++            if (!producer || !NeoGraphicsRAM || !NeoPalette || nBurnBpp!=2)
++                return false;
++            auto &slot=*producer;
++            captureSprites(slot.draw);
++            captureText(slot.draw);
++            memcpy(slot.graphics,NeoGraphicsRAM,sizeof(slot.graphics));
++            memcpy(slot.palette,NeoPalette,sizeof(slot.palette));
++            slot.draw.graphics=slot.graphics;
++            slot.draw.palette=slot.palette;
++            slot.deferred=true;
++            return true;
++        }
++        void submit() {
++            std::lock_guard<std::mutex> lock(mutex);
++            check();
++            if (!producer)
++                throw std::runtime_error("Missing Neo Geo draw buffer");
++            tail=(tail+1)%QueueSize;
++            ++queued;
++            sequence=producer->sequence;
++            producer=nullptr;
++            event.notify_all();
++        }
++        void wait() {
++            std::unique_lock<std::mutex> lock(mutex);
++            event.wait(lock,[&]{return !queued||error;});
++            check();
++        }
++        unsigned published() const { return sequence; }
++    };
++    std::unique_ptr<Pipeline> engine;
++}
++void start(Present callback) { engine.reset(new Pipeline(callback,nullptr)); }
++void startOwned(PresentOwned callback) { engine.reset(new Pipeline(nullptr,callback)); }
++uint8_t *begin(unsigned width,unsigned height) { return engine?engine->begin(width,height):nullptr; }
++bool capture() { return engine&&engine->capture(); }
++void submit() { engine->submit(); }
++void wait() { if (engine) engine->wait(); }
++void stop() noexcept { engine.reset(); }
++unsigned published() { return engine?engine->published():0; }
++bool active() { return bool(engine); }
++}
+--- a/src/burner/libretro/libretro.cpp
++++ b/src/burner/libretro/libretro.cpp
+@@ -1954,11 +1954,14 @@
+ }
+ 
+ 
++#include "mb-neo-deferred.h"
++
+ void retro_run(void)
+ {
+    int width, height;
+    BurnDrvGetVisibleSize(&width, &height);
+-   pBurnDraw = (uint8_t*)g_fba_frame;
++   auto *dedicated = MBNeo::begin(width,height);
++   pBurnDraw = dedicated ? dedicated : (uint8_t*)g_fba_frame;
+    nBurnPitch = width * sizeof(uint16_t);
+    nSkipFrame = 0;
+ 
+@@ -2001,7 +2004,9 @@
+ 
+    ForceFrameStep();
+ 
+-   if (!nSkipFrame)
++   if (dedicated && !nSkipFrame)
++      MBNeo::submit();
++   else if (!nSkipFrame)
+       video_cb(g_fba_frame, width, height, nBurnPitch);
+    else
+       video_cb(NULL, width, height, nBurnPitch);

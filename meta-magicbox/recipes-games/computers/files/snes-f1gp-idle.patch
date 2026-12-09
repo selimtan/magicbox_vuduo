@@ -1,0 +1,302 @@
+--- a/source/gfx.c
++++ b/source/gfx.c
+@@ -2106,7 +2106,81 @@
+        AA = l->MatrixA * xx; \
+        CC = l->MatrixC * xx; \
+ \
+-       if (!PPU.Mode7Repeat) \
++       const int32_t y = (CC + DD) >> 8; \
++       const int32_t xFirst = (AA + BB) >> 8; \
++       const int32_t xLast = (AA + BB + (int32_t)(Right - Left - 1) * aa) >> 8; \
++       const bool inBounds = ((unsigned)(y | xFirst | xLast) < 1024); \
++       if (!cc && (!PPU.Mode7Repeat || inBounds)) \
++       { \
++          const unsigned Y = ((CC + DD) >> 8) & 0x3ff; \
++          const uint8_t *map = Memory.VRAM + ((Y & ~7u) << 5); \
++          const uint8_t *row = VRAM1 + ((Y & 7) << 4); \
++          const uint8_t *tile = row; \
++          unsigned cached = 128; \
++          for (int32_t x = startx; x != endx; x += dir, AA += aa, ++p, ++d) \
++          { \
++             const unsigned X = ((AA + BB) >> 8) & 0x3ff; \
++             const unsigned next = X >> 3; \
++             if (next != cached) \
++             { \
++                cached = next; \
++                tile = row + ((unsigned)map[next << 1] << 7); \
++             } \
++             const unsigned b = tile[(X & 7) << 1]; \
++             GFX.Z1 = Mode7Depths[(b & GFX.Mode7PriorityMask) >> 7]; \
++             if (GFX.Z1 > *d && (b & GFX.Mode7Mask)) \
++             { \
++                *p = (FUNC); \
++                *d = GFX.Z1; \
++             } \
++          } \
++       } \
++       else if (!cc && PPU.Mode7Repeat == 3 && \
++                ((unsigned)y >= 1024 || (xFirst < 0 && xLast < 0) || \
++                 (xFirst >= 1024 && xLast >= 1024))) \
++       { \
++          const uint8_t *tile = VRAM1 + (((yy + CentreY) & 7) << 4); \
++          for (int32_t x = startx; x != endx; x += dir, ++p, ++d) \
++          { \
++             const unsigned b = tile[((x + HOffset) & 7) << 1]; \
++             GFX.Z1 = Mode7Depths[(b & GFX.Mode7PriorityMask) >> 7]; \
++             if (GFX.Z1 > *d && (b & GFX.Mode7Mask)) \
++             { \
++                *p = (FUNC); \
++                *d = GFX.Z1; \
++             } \
++          } \
++       } \
++       else if (!cc && PPU.Mode7Repeat != 3) \
++       { \
++          if ((unsigned)y < 1024) \
++          { \
++             const uint8_t *map = Memory.VRAM + ((y & ~7) << 5); \
++             const uint8_t *row = VRAM1 + ((y & 7) << 4); \
++             const uint8_t *tile = row; \
++             unsigned cached = 128; \
++             for (int32_t x = startx; x != endx; x += dir, AA += aa, ++p, ++d) \
++             { \
++                const unsigned X = (AA + BB) >> 8; \
++                if (X >= 1024) \
++                   continue; \
++                const unsigned next = X >> 3; \
++                if (next != cached) \
++                { \
++                   cached = next; \
++                   tile = row + ((unsigned)map[next << 1] << 7); \
++                } \
++                const unsigned b = tile[(X & 7) << 1]; \
++                GFX.Z1 = Mode7Depths[(b & GFX.Mode7PriorityMask) >> 7]; \
++                if (GFX.Z1 > *d && (b & GFX.Mode7Mask)) \
++                { \
++                   *p = (FUNC); \
++                   *d = GFX.Z1; \
++                } \
++             } \
++          } \
++       } \
++       else if (!PPU.Mode7Repeat) \
+        { \
+       int32_t x; \
+       for (x = startx; x != endx; x += dir, AA += aa, CC += cc, p++, d++) \
+--- a/source/magicbox-raster-worker.c
++++ b/source/magicbox-raster-worker.c
+@@ -15,7 +15,7 @@
+ 
+ static SBG raster_bg;
+ static CMemory raster_memory;
+-static SLineMatrixData raster_matrices[240];
++extern SLineMatrixData LineMatrixData[240];
+ static uint8_t raster_mode7_depths[2];
+ static uint16_t raster_direct_colours[8][256];
+ static NormalTileRenderer raster_tile, raster_hires;
+@@ -29,6 +29,7 @@
+    InternalPPU ippu;
+    SSettings settings;
+    SLineData lines[240];
++   SLineMatrixData matrices[240];
+    uint8_t registers[0x2140];
+    uint8_t vram[0x10000] __attribute__((aligned(4)));
+    uint32_t changed, ticket;
+@@ -40,7 +41,7 @@
+ #define IPPU raster_active->ippu
+ #define Memory raster_memory
+ #define LineData raster_active->lines
+-#define LineMatrixData raster_matrices
++#define LineMatrixData raster_active->matrices
+ #define DirectColourMaps raster_direct_colours
+ #define Mode7Depths raster_mode7_depths
+ #define DrawTilePtr raster_tile
+@@ -99,7 +100,6 @@
+ 
+ extern SBG raster_bg;
+ 
+-extern SLineMatrixData LineMatrixData [240];
+ 
+ extern uint8_t  Mode7Depths [2];
+ 
+@@ -2869,7 +2869,81 @@
+        AA = l->MatrixA * xx; \
+        CC = l->MatrixC * xx; \
+ \
+-       if (!PPU.Mode7Repeat) \
++       const int32_t y = (CC + DD) >> 8; \
++       const int32_t xFirst = (AA + BB) >> 8; \
++       const int32_t xLast = (AA + BB + (int32_t)(Right - Left - 1) * aa) >> 8; \
++       const bool inBounds = ((unsigned)(y | xFirst | xLast) < 1024); \
++       if (!cc && (!PPU.Mode7Repeat || inBounds)) \
++       { \
++          const unsigned Y = ((CC + DD) >> 8) & 0x3ff; \
++          const uint8_t *map = Memory.VRAM + ((Y & ~7u) << 5); \
++          const uint8_t *row = VRAM1 + ((Y & 7) << 4); \
++          const uint8_t *tile = row; \
++          unsigned cached = 128; \
++          for (int32_t x = startx; x != endx; x += dir, AA += aa, ++p, ++d) \
++          { \
++             const unsigned X = ((AA + BB) >> 8) & 0x3ff; \
++             const unsigned next = X >> 3; \
++             if (next != cached) \
++             { \
++                cached = next; \
++                tile = row + ((unsigned)map[next << 1] << 7); \
++             } \
++             const unsigned b = tile[(X & 7) << 1]; \
++             GFX.Z1 = Mode7Depths[(b & GFX.Mode7PriorityMask) >> 7]; \
++             if (GFX.Z1 > *d && (b & GFX.Mode7Mask)) \
++             { \
++                *p = (FUNC); \
++                *d = GFX.Z1; \
++             } \
++          } \
++       } \
++       else if (!cc && PPU.Mode7Repeat == 3 && \
++                ((unsigned)y >= 1024 || (xFirst < 0 && xLast < 0) || \
++                 (xFirst >= 1024 && xLast >= 1024))) \
++       { \
++          const uint8_t *tile = VRAM1 + (((yy + CentreY) & 7) << 4); \
++          for (int32_t x = startx; x != endx; x += dir, ++p, ++d) \
++          { \
++             const unsigned b = tile[((x + HOffset) & 7) << 1]; \
++             GFX.Z1 = Mode7Depths[(b & GFX.Mode7PriorityMask) >> 7]; \
++             if (GFX.Z1 > *d && (b & GFX.Mode7Mask)) \
++             { \
++                *p = (FUNC); \
++                *d = GFX.Z1; \
++             } \
++          } \
++       } \
++       else if (!cc && PPU.Mode7Repeat != 3) \
++       { \
++          if ((unsigned)y < 1024) \
++          { \
++             const uint8_t *map = Memory.VRAM + ((y & ~7) << 5); \
++             const uint8_t *row = VRAM1 + ((y & 7) << 4); \
++             const uint8_t *tile = row; \
++             unsigned cached = 128; \
++             for (int32_t x = startx; x != endx; x += dir, AA += aa, ++p, ++d) \
++             { \
++                const unsigned X = (AA + BB) >> 8; \
++                if (X >= 1024) \
++                   continue; \
++                const unsigned next = X >> 3; \
++                if (next != cached) \
++                { \
++                   cached = next; \
++                   tile = row + ((unsigned)map[next << 1] << 7); \
++                } \
++                const unsigned b = tile[(X & 7) << 1]; \
++                GFX.Z1 = Mode7Depths[(b & GFX.Mode7PriorityMask) >> 7]; \
++                if (GFX.Z1 > *d && (b & GFX.Mode7Mask)) \
++                { \
++                   *p = (FUNC); \
++                   *d = GFX.Z1; \
++                } \
++             } \
++          } \
++       } \
++       else if (!PPU.Mode7Repeat) \
+        { \
+       int32_t x; \
+       for (x = startx; x != endx; x += dir, AA += aa, CC += cc, p++, d++) \
+@@ -4173,7 +4247,7 @@
+    const SGFX *gfx = &snapshot->gfx;
+    const SPPU *ppu = &snapshot->ppu;
+    const InternalPPU *ippu = &snapshot->ippu;
+-   if (gfx->StartY || gfx->EndY != SNES_HEIGHT - 1 || ppu->ScreenHeight != SNES_HEIGHT ||
++   if (ppu->BGMode == 7 || gfx->StartY || gfx->EndY != SNES_HEIGHT - 1 || ppu->ScreenHeight != SNES_HEIGHT ||
+        ippu->RenderedScreenHeight != SNES_HEIGHT || gfx->Pseudo ||
+        gfx->Pitch != gfx->RealPitch || gfx->Pitch2 != gfx->RealPitch ||
+        gfx->PPL != gfx->RealPitch / 2 || gfx->ZPitch != gfx->RealPitch / 2 ||
+@@ -4341,6 +4415,8 @@
+    snapshot->ippu = IPPU;
+    snapshot->settings = Settings;
+    memcpy(snapshot->lines, LineData, sizeof(snapshot->lines));
++   if (PPU.BGMode == 7)
++      memcpy(snapshot->matrices, LineMatrixData, sizeof(snapshot->matrices));
+    memcpy(snapshot->registers + 0x212c, Memory.FillRAM + 0x212c, 8);
+    gfx->SubScreen = raster_subscreen + 32;
+    gfx->ZBuffer = raster_depth[0] + 32;
+@@ -4363,7 +4439,7 @@
+ bool mbQueueRaster(void)
+ {
+    unsigned selected;
+-   if (raster_failed || PPU.BGMode > 4 || IPPU.Interlace || IPPU.DoubleHeightPixels ||
++   if (raster_failed || (PPU.BGMode > 4 && PPU.BGMode != 7) || IPPU.Interlace || IPPU.DoubleHeightPixels ||
+        IPPU.DoubleWidthPixels || IPPU.HalfWidthPixels || IPPU.RenderedScreenWidth != 256 ||
+        GFX.StartY >= GFX.EndY || GFX.EndY > 232 || GFX.EndY - GFX.StartY < 7 || PPU.ForcedBlanking)
+       return false;
+--- a/source/cpuops.c
++++ b/source/cpuops.c
+@@ -4367,6 +4367,28 @@
+    } while (++steps < 8 && CPU.PC == start && mbDraculaCanContinue());
+ }
+ 
++uint64_t mbF1BranchWaitIterations;
++
++static INLINE bool mbF1BranchWait(void)
++{
++   if (CPU.Flags || !ICPU.CPUExecuting || CPU.WaitingForInterrupt ||
++       CPU.Cycles >= CPU.NextEvent || (Settings.Shutdown && CPU.PC == CPU.WaitAddress))
++      return false;
++
++   const unsigned cycles = 2 * CPU.MemSpeed + ONE_CYCLE;
++   const unsigned iterations = (CPU.NextEvent - CPU.Cycles - 1) / cycles;
++   if (iterations < 2)
++      return false;
++
++   /* The loop reads only its own opcode and operand. The regular dispatch
++    * resumes at the same PC, with the same remaining PPU event overshoot. */
++   CPU.PCAtOpcodeStart = CPU.PC;
++   OpAddress = (CPU.PC - CPU.PCBase) & 0xffff;
++   CPU.Cycles += iterations * cycles;
++   mbF1BranchWaitIterations += iterations;
++   return true;
++}
++
+ #undef MB_DRACULA_OP
+ 
+ #include "cpuexec.c"
+--- a/source/cpuexec.c
++++ b/source/cpuexec.c
+@@ -324,6 +324,10 @@
+       {0xe25, {0xcd, 0x40, 0x21, 0xd0, 0xfb}, PollCompareNotEqual},
+       {0xb03, {0xcd, 0x40, 0x21, 0xd0, 0xfb}, PollCompareNotEqual},
+    };
++   static const uint8_t f1Branch[] = {0x80, 0xfe, 0x40, 0x40, 0x40};
++   uint8_t *const f1Wait = Memory.ROM + 0x0f;
++   const bool f1gp = !Settings.PAL && Memory.CalculatedSize == 0x100000 &&
++      !memcmp(Memory.ROMName, "F-1 GRAND PRIX", 13) && !memcmp(f1Wait, f1Branch, sizeof(f1Branch));
+    struct { uint8_t *start; enum MBPollingOperation op; } active[3];
+    unsigned active_count = 0;
+    unsigned index;
+@@ -387,6 +391,10 @@
+ 
+          if (dracula && ICPU.S9xOpcodes == S9xOpcodesM0X0 && CPU.PC == idle)
+             mbDraculaIdle();
++         else if (f1gp && CPU.PC == f1Wait && mbF1BranchWait())
++         {
++            /* The normal loop catches the SPC up before the next opcode. */
++         }
+          else if (dracula && ICPU.S9xOpcodes == S9xOpcodesM0X0 && CPU.PC == countdown)
+             mbDraculaCountdown(countdown);
+          else
+--- a/libretro.c
++++ b/libretro.c
+@@ -473,10 +473,13 @@
+ extern unsigned mbDraculaDispatches;
+ extern unsigned mbArcadePollDispatches;
+ 
++extern uint64_t mbF1BranchWaitIterations;
++
+ void retro_deinit(void)
+ {
+    fprintf(stderr, "SNES_DRACULA_DISPATCHES %u\n", mbDraculaDispatches);
+    fprintf(stderr, "SNES_ARCADE_POLL_DISPATCHES %u\n", mbArcadePollDispatches);
++   fprintf(stderr, "SNES_F1GP_IDLE_BRANCHES %llu\n", (unsigned long long)mbF1BranchWaitIterations);
+    mbFinishRaster();
+    mbReportFixedPalette();
+    if (Settings.SPC7110)

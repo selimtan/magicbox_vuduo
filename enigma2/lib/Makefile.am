@@ -35,7 +35,7 @@ include python/Makefile.inc
 # database recovery boundary. Enigma2's other objects retain their build flags.
 magicbox/model.$(OBJEXT) magicbox/tkgs.$(OBJEXT) magicbox/tkgsstore.$(OBJEXT) \
 magicbox/config.$(OBJEXT) magicbox/application.$(OBJEXT) magicbox/control.$(OBJEXT) magicbox/recordings.$(OBJEXT) magicbox/images.$(OBJEXT) magicbox/backup.$(OBJEXT) magicbox/resume.$(OBJEXT) magicbox/command.$(OBJEXT) \
-gui/emagicbox.$(OBJEXT) gui/emagicboxgame.$(OBJEXT) gui/emagicboxpanel.$(OBJEXT) gui/emagicboxframe.$(OBJEXT) gui/emagicboximages.$(OBJEXT) \
+gui/emagicbox.$(OBJEXT) gui/emagicboxgame.$(OBJEXT) gui/emagicboxgamepad.$(OBJEXT) gui/emagicboxpanel.$(OBJEXT) gui/emagicboxframe.$(OBJEXT) gui/emagicboximages.$(OBJEXT) \
 dvb/magicboxtkgs.$(OBJEXT) dvb/db.$(OBJEXT): CXXFLAGS += -fexceptions
 
 # Build the subdirs without parallellism

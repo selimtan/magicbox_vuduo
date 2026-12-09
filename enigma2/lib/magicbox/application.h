@@ -26,8 +26,15 @@ class eMagicBoxApplication : public eWindow, public sigc::trackable
 	void requested(int action);
 	void serviceEvent(int event);
 	void refreshVideo();
+	eRect videoRect(const eSize &picture = {}) const;
+	void positionVideo(const eSize &picture = {});
 	void fullscreen(bool enabled);
 	void cancelPreview();
+	void requestGamePreview();
+	void stopGamePreviewMotion();
+	void updateGamePreviewMotion();
+	void startGamePreview();
+	void loopGamePreview();
 	void requestPlayback(bool full, bool preview);
 	void approval();
 	void playApproved();
@@ -39,6 +46,9 @@ class eMagicBoxApplication : public eWindow, public sigc::trackable
 	void closePanel();
 	void media(const std::string &path);
 	void game(const std::string &core, const std::string &path);
+	void gamesSettings();
+	void gamepadSettings(bool fromGames = false);
+	void gamepadTick();
 	void playPlaylist(size_t index);
 	void updateMedia();
 	void checkpointMedia();

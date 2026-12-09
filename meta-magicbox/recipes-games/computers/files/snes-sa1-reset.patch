@@ -1,0 +1,24 @@
+--- a/source/ppu.c
++++ b/source/ppu.c
+@@ -1809,6 +1809,9 @@ void S9xResetPPU()
+ 
+    for (c = 0; c < 0x8000; c += 0x100)
+    {
++      /* CommonS9xReset has already initialized the SA-1 registers. */
++      if (Settings.SA1 && c >= 0x2200 && c < 0x2400)
++         continue;
+       if (!Settings.SuperFX)
+          memset(&Memory.FillRAM [c], c >> 8, 0x100);
+       else if ((uint32_t) c < 0x3000 || (uint32_t) c >= 0x3300) /* Don't overwrite SFX pvRegisters at 0x3000-0x32FF, they were set in FxReset. */
+@@ -1830,7 +1833,11 @@ void S9xSoftResetPPU()
+    CommonPPUReset();
+ 
+    for (c = 0; c < 0x8000; c += 0x100)
++   {
++      if (Settings.SA1 && c >= 0x2200 && c < 0x2400)
++         continue;
+       memset(&Memory.FillRAM [c], c >> 8, 0x100);
++   }
+ 
+    memset(&Memory.FillRAM [0x2100], 0, 0x100);
+    memset(&Memory.FillRAM [0x4200], 0, 0x100);

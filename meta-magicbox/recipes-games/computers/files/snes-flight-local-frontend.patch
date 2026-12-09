@@ -1,0 +1,31 @@
+--- a/frontend.cpp
++++ b/frontend.cpp
+@@ -470,7 +470,7 @@
+                 const double target = periodFrames * targetPeriods;
+                 const double depth = shared->queuedAudioFrames.load();
+                 const double limit = trimGain > 0.1
+-                    ? std::clamp(-0.03 - 0.04 * (20.0 - depth / periodFrames) / 6.0, -0.07, -0.03)
++                    ? std::clamp(-0.03 - 0.04 * (24.0 - depth / periodFrames) / 6.0, -0.07, -0.03)
+                     : -0.03;
+                 const double adjustment = std::clamp(trimGain * (depth - target) / target, limit, 0.005);
+                 sourceRate += (trimRate * (1 + adjustment) - sourceRate) * 0.25;
+@@ -882,7 +882,7 @@
+         else if (refillQueue) audioPeriods = palTiming || trimNtscClock || videoProfile == SnesProfile::NtscRefillPcm ? 12 : 10;
+         const bool ntscReserve = embeddedCore || (videoProfile == SnesProfile::NtscRefillClock16 && usePgo);
+         if (fasterPal) audioPeriods = 16;
+-        if (ntscReserve) audioPeriods = 29;
++        if (ntscReserve) audioPeriods = 31;
+         const double audioFeedbackGain = fastPcm || ntscReserve ? 0.12 : (trimNtscClock ? 0.03 : 0.0);
+         audio->start(audioRate, playbackFps, adaptAudioClock, audioPeriods, audioFeedbackGain);
+ #else
+--- a/magicbox_async_display.h
++++ b/magicbox_async_display.h
+@@ -68,7 +68,7 @@
+  std::thread worker;
+  void loop(){
+ #ifndef MB_ASYNC_TEST
+-  try{mbGamePinCPU(0);}catch(const std::exception &e){
++  try{mbGamePinCPU(1);}catch(const std::exception &e){
+    {std::lock_guard<std::mutex> lock(mutex);error=e.what();closing=true;}
+    changed.notify_all();return;
+   }

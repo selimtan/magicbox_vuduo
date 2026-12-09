@@ -1,0 +1,116 @@
+--- a/source/spc700.h
++++ b/source/spc700.h
+@@ -76,10 +76,16 @@
+    op->execute(); \
+ } while (0)
+ 
++extern const uint8_t *mbSpcPollingPC;
++extern bool mbSpcPoll(void);
++
+ #define APU_EXECUTE() \
+ if (IAPU.APUExecuting) \
+-    while (APU.Cycles <= CPU.Cycles) \
+-       APU_EXECUTE1();
++   while (APU.Cycles <= CPU.Cycles) \
++   { \
++      if (IAPU.PC != mbSpcPollingPC || !mbSpcPoll()) \
++         APU_EXECUTE1(); \
++   }
+ 
+ #endif
+ #endif
+--- a/source/spc700.c
++++ b/source/spc700.c
+@@ -2424,3 +2424,65 @@
+    ApuF8, ApuF9, ApuFA, ApuFB, ApuFC, ApuFD, ApuFE, ApuFF
+ };
+ #endif
++
++
++#include <stdio.h>
++
++const uint8_t *mbSpcPollingPC;
++static unsigned mbSpcPollBatches;
++
++void mbSelectSpcPoll(void)
++{
++   mbSpcPollingPC = NULL;
++   if (!strncmp(Memory.ROMName, "GT RACING", 9))
++      mbSpcPollingPC = IAPU.RAM + 0x0e88;
++   else if (!strncmp(Memory.ROMName, "ON THE BALL", 11))
++      mbSpcPollingPC = IAPU.RAM + 0x0834;
++   else if (!strncmp(Memory.ROMName, "Super Street Fighter2", 21))
++      mbSpcPollingPC = IAPU.RAM + 0x046a;
++}
++
++void mbReportSpcPoll(void)
++{
++   fprintf(stderr, "SNES_SPC_POLL_BATCHES %u\n", mbSpcPollBatches);
++}
++
++#define MB_SPC_STEP(HANDLER, OPCODE) do {             \
++   APU.Cycles += S9xAPUTimedOpcodes[OPCODE].cycles;   \
++   HANDLER();                                      \
++} while (0)
++
++bool mbSpcPoll(void)
++{
++   const uint8_t *const start = mbSpcPollingPC;
++   const unsigned offset = start - IAPU.RAM;
++   if (offset == 0x0e88)
++   {
++      if (start[0] != 0xe4 || start[1] != 0xf4 || start[2] != 0x10 || start[3] != 0xfc)
++         return false;
++      MB_SPC_STEP(ApuE4, 0xe4);
++      if (APU.Cycles <= CPU.Cycles) MB_SPC_STEP(Apu10, 0x10);
++   }
++   else if (offset == 0x0834)
++   {
++      if (start[0] != 0xec || start[1] != 0xfd || start[2] != 0 || start[3] != 0xf0 || start[4] != 0xfb)
++         return false;
++      MB_SPC_STEP(ApuEC, 0xec);
++      if (APU.Cycles <= CPU.Cycles) MB_SPC_STEP(ApuF0, 0xf0);
++   }
++   else
++   {
++      if (start[0] != 0xe5 || start[1] != 0xf4 || start[2] != 0 || start[3] != 0x65 ||
++          start[4] != 0xf4 || start[5] != 0 || start[6] != 0xd0 || start[7] != 0xf8)
++         return false;
++      MB_SPC_STEP(ApuE5, 0xe5);
++      if (APU.Cycles <= CPU.Cycles)
++      {
++         MB_SPC_STEP(Apu65, 0x65);
++         if (APU.Cycles <= CPU.Cycles) MB_SPC_STEP(ApuD0, 0xd0);
++      }
++   }
++   ++mbSpcPollBatches;
++   return true;
++}
++#undef MB_SPC_STEP
+--- a/libretro.c
++++ b/libretro.c
+@@ -470,6 +470,8 @@
+ void mbFinishRaster(void);
+ 
+ #include <stdio.h>
++extern void mbSelectSpcPoll(void);
++extern void mbReportSpcPoll(void);
+ extern unsigned mbDraculaDispatches;
+ extern unsigned mbArcadePollDispatches;
+ 
+@@ -477,6 +479,7 @@
+ {
+    fprintf(stderr, "SNES_DRACULA_DISPATCHES %u\n", mbDraculaDispatches);
+    fprintf(stderr, "SNES_ARCADE_POLL_DISPATCHES %u\n", mbArcadePollDispatches);
++   mbReportSpcPoll();
+    mbFinishRaster();
+    mbReportFixedPalette();
+    if (Settings.SPC7110)
+@@ -1147,6 +1150,7 @@
+ #endif
+       return false;
+ 
++   mbSelectSpcPoll();
+    Settings.FrameTime = (Settings.PAL ? Settings.FrameTimePAL : Settings.FrameTimeNTSC);
+ 
+    retro_set_audio_buff_status_cb();

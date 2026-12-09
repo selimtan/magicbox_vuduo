@@ -31,6 +31,12 @@ int main() {
 	assert(settings.get("config.EMC.movie_homepath") == "/media/private/example");
 	assert(settings.get("config.unknown") == "preserve");
 	assert(settings.get("config.other") == "value");
+	const char *scanlines = "config.magicbox.games.scanlines";
+	assert(!settings.boolean(scanlines));
+	settings.update({{scanlines, "True"}});
+	assert(MagicBox::Settings(path).boolean(scanlines));
+	settings.update({{scanlines, "False"}});
+	assert(!MagicBox::Settings(path).boolean(scanlines));
 	struct stat mode{}; assert(stat(path.c_str(), &mode) == 0 && (mode.st_mode & 0777) == 0600);
 	bool refused = false;
 	try { settings.update({{"config.bad", "text\nconfig.volume=0"}}); } catch (const std::runtime_error&) { refused = true; }

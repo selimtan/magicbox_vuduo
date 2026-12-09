@@ -1,0 +1,201 @@
+--- a/src/burn/drv/neogeo/mb-neo-deferred.h
++++ b/src/burn/drv/neogeo/mb-neo-deferred.h
+@@ -24,9 +24,11 @@
+ using Present = void (*)(const void *,unsigned,unsigned,size_t,unsigned);
+ void start(Present);
+ using PresentOwned = void (*)(std::vector<uint16_t> &, unsigned, unsigned, unsigned);
+-void startOwned(PresentOwned);
++void startOwned(PresentOwned, bool earlyRaster = false);
+ uint8_t *begin(unsigned width,unsigned height);
+-bool capture();
++bool capture(bool sprites = true);
++bool captureRaster();
++void flushRaster();
+ void submit();
+ void wait();
+ void stop() noexcept;
+--- a/src/burn/drv/neogeo/mb-neo-deferred.cpp
++++ b/src/burn/drv/neogeo/mb-neo-deferred.cpp
+@@ -18,13 +18,20 @@
+ namespace MBNeo {
+ namespace {
+     constexpr unsigned QueueSize=2;
++    struct Raster {
++        uint8_t graphics[0x10b00];
++        uint32_t palette[4096];
++        DrawView view;
++        bool pending{};
++    };
+     struct Frame {
+         std::vector<uint16_t> pixels;
+         uint8_t graphics[0x10b00];
+         uint32_t palette[4096];
+         DrawView draw;
+         unsigned width{},height{},sequence{};
+-        bool deferred{};
++        std::unique_ptr<Raster> raster;
++        bool deferred{}, finalSprites{};
+     };
+     class Pipeline {
+         Frame slots[QueueSize];
+@@ -32,7 +39,7 @@
+         Frame *producer{};
+         Present video;
+         PresentOwned transfer;
+-        bool closed{};
++        bool closed{}, earlyRaster{};
+         std::exception_ptr error;
+         std::mutex mutex;
+         std::condition_variable event;
+@@ -50,8 +57,11 @@
+                             return;
+                         slot=&slots[head];
+                     }
++                    if (slot->raster && slot->raster->pending)
++                        drawSprites(slot->raster->view);
+                     if (slot->deferred) {
+-                        drawSprites(slot->draw);
++                        if (slot->finalSprites)
++                            drawSprites(slot->draw);
+                         drawText(slot->draw);
+                     }
+                     if (transfer)
+@@ -76,7 +86,7 @@
+                 std::rethrow_exception(error);
+         }
+     public:
+-        Pipeline(Present emit, PresentOwned take):video(emit),transfer(take),worker([this]{work();}) {}
++        Pipeline(Present emit, PresentOwned take, bool raster):video(emit),transfer(take),earlyRaster(raster),worker([this]{work();}) {}
+         ~Pipeline() {
+             {
+                 std::lock_guard<std::mutex> lock(mutex);
+@@ -96,11 +106,38 @@
+             producer->height=h;
+             producer->sequence=sequence+1;
+             producer->deferred=false;
++            if (producer->raster)
++                producer->raster->pending=false;
+             producer->pixels.resize(w*h);
+             return reinterpret_cast<uint8_t *>(producer->pixels.data());
+         }
+-        bool capture() {
+-            if (!producer || !NeoGraphicsRAM || !NeoPalette || nBurnBpp!=2)
++        bool captureRaster() {
++            if (!earlyRaster || !producer || !NeoGraphicsRAM || !NeoPalette || nBurnBpp!=2)
++                return false;
++            if (!producer->raster)
++                producer->raster.reset(new Raster);
++            // If a frame has several raster IRQs, paint the older state first.
++            flushRaster();
++            auto &raster = *producer->raster;
++            captureSprites(raster.view);
++            memcpy(raster.graphics, NeoGraphicsRAM, sizeof(raster.graphics));
++            memcpy(raster.palette, NeoPalette, sizeof(raster.palette));
++            raster.view.graphics = raster.graphics;
++            raster.view.palette = raster.palette;
++            raster.pending = true;
++            return true;
++        }
++        void flushRaster() {
++            if (producer && producer->raster && producer->raster->pending) {
++                // The sprite renderer has shared working state.
++                wait();
++                drawSprites(producer->raster->view);
++                producer->raster->pending = false;
++            }
++        }
++        bool capture(bool sprites) {
++            if (!producer || (!sprites && !(producer->raster && producer->raster->pending)) ||
++                !NeoGraphicsRAM || !NeoPalette || nBurnBpp!=2)
+                 return false;
+             auto &slot=*producer;
+             captureSprites(slot.draw);
+@@ -110,6 +147,7 @@
+             slot.draw.graphics=slot.graphics;
+             slot.draw.palette=slot.palette;
+             slot.deferred=true;
++            slot.finalSprites=sprites;
+             return true;
+         }
+         void submit() {
+@@ -132,10 +170,12 @@
+     };
+     std::unique_ptr<Pipeline> engine;
+ }
+-void start(Present callback) { engine.reset(new Pipeline(callback,nullptr)); }
+-void startOwned(PresentOwned callback) { engine.reset(new Pipeline(nullptr,callback)); }
++void start(Present callback) { engine.reset(new Pipeline(callback,nullptr,false)); }
++void startOwned(PresentOwned callback, bool earlyRaster) { engine.reset(new Pipeline(nullptr,callback,earlyRaster)); }
+ uint8_t *begin(unsigned width,unsigned height) { return engine?engine->begin(width,height):nullptr; }
+-bool capture() { return engine&&engine->capture(); }
++bool capture(bool sprites) { return engine&&engine->capture(sprites); }
++bool captureRaster() { return engine&&engine->captureRaster(); }
++void flushRaster() { if (engine) engine->flushRaster(); }
+ void submit() { engine->submit(); }
+ void wait() { if (engine) engine->wait(); }
+ void stop() noexcept { engine.reset(); }
+--- a/src/burn/drv/neogeo/neo_run.cpp
++++ b/src/burn/drv/neogeo/neo_run.cpp
+@@ -4343,7 +4343,7 @@
+ 				if (nSliceEnd > 240)
+ 					nSliceEnd = 240;
+ 				nSliceSize = nSliceEnd - nSliceStart;
+-				if (nSliceSize > 0)
++				if (nSliceSize > 0 && !MBNeo::captureRaster())
+ 					NeoRenderSprites();								// Render sprites
+ 			}
+ 
+@@ -4385,7 +4385,7 @@
+ 						nSliceEnd = 240;
+ 					}
+ 					nSliceSize = nSliceEnd - nSliceStart;
+-					if (nSliceSize > 0)
++					if (nSliceSize > 0 && !MBNeo::captureRaster())
+ 						NeoRenderSprites();								// Render sprites
+ 				}
+ 
+@@ -4404,18 +4404,17 @@
+ 	}
+ 
+     if (bRenderImage) {
+-        bool deferred = false;
+-        if (nSliceEnd < 240) {
++        const bool hasTail = nSliceEnd < 240;
++        if (hasTail) {
+             nSliceStart = nSliceEnd;
+             nSliceEnd = 240;
+             nSliceSize = nSliceEnd - nSliceStart;
+-            // Prior partial raster output remains in this frame's own pixels.
+-            deferred = MBNeo::capture();
+-            if (!deferred)
++        }
++        if (!MBNeo::capture(hasTail)) {
++            if (hasTail)
+                 NeoRenderSprites();
++            NeoRenderText();
+         }
+-        if (!deferred)
+-            NeoRenderText();
+     }
+ 
+ 	nIRQAcknowledge &= ~4;
+--- a/src/burn/drv/neogeo/neo_sprite.cpp
++++ b/src/burn/drv/neogeo/neo_sprite.cpp
+@@ -241,6 +241,7 @@
+     return drawMapped();
+ }
+ INT32 NeoRenderSprites(void) {
++    MBNeo::flushRaster();
+     MBNeo::wait();
+     MBNeo::DrawView draw;
+     MBNeo::captureSprites(draw);
+--- a/src/burn/drv/neogeo/neo_text.cpp
++++ b/src/burn/drv/neogeo/neo_text.cpp
+@@ -218,6 +218,7 @@
+     return drawMapped();
+ }
+ INT32 NeoRenderText() {
++    MBNeo::flushRaster();
+     MBNeo::wait();
+     MBNeo::DrawView draw;
+     MBNeo::captureText(draw);

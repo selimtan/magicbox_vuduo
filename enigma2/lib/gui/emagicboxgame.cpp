@@ -1,6 +1,10 @@
+#include <lib/magicbox/gamecatalog.h>
+#include <lib/magicbox/recompilecatalog.h>
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include <lib/gui/emagicboxgame.h>
+#include <lib/gui/emagicboxframe.h>
 #include <lib/gdi/accel.h>
+#include <lib/gdi/epng.h>
 #include <lib/magicbox/presentprotocol.h>
 #include <lib/driver/rc.h>
 #include <json-c/json.h>
@@ -27,6 +31,39 @@
 using namespace MagicBoxGame;
 namespace {
 constexpr uint32_t LeaseBytes = 7 * 1024 * 1024;
+void stageScanlines(int presenter) {
+    ePtr<gPixmap> mask;
+    loadPNG(mask, "/usr/share/enigma2/Scanlines75Dx4_j4.png", 0, 0);
+    if (!mask || mask->surface->x != MB_PRESENT_SCANLINE_WIDTH ||
+        mask->surface->y != MB_PRESENT_SCANLINE_HEIGHT || mask->surface->bpp != 32)
+        throw std::runtime_error("Scanlines maskesi yüklenemedi.");
+    mb_present_scanlines request{};
+    for (unsigned y = 0; y < MB_PRESENT_SCANLINE_HEIGHT; ++y) {
+        const auto *row = static_cast<const uint8_t *>(mask->surface->data) + y * mask->surface->stride;
+        for (unsigned x = 0; x < MB_PRESENT_SCANLINE_WIDTH; ++x) {
+            auto &rgb = request.rgb[y][x];
+            rgb[0] = row[4 * x + 2];
+            rgb[1] = row[4 * x + 1];
+            rgb[2] = row[4 * x];
+        }
+    }
+    if (ioctl(presenter, MB_PRESENT_SCANLINES, &request))
+        throw std::runtime_error("Scanlines oyun görüntü sürücüsünde açılamadı.");
+}
+std::vector<char> readBezel(const std::string &core, const std::string &romID) {
+    const auto path = std::filesystem::path("/media/hdd/games/bezels") / core / (romID + ".xrgb");
+    std::error_code error;
+    if (!std::filesystem::is_regular_file(path, error))
+        return {};
+    const auto bytes = std::filesystem::file_size(path, error);
+    if (error || (bytes != MB_PRESENT_BEZEL_BYTES && bytes != MB_PRESENT_PORTRAIT_BEZEL_BYTES))
+        return {};
+    std::ifstream file(path, std::ios::binary);
+    std::vector<char> pixels(bytes);
+    if (!file.read(pixels.data(), pixels.size()) || file.peek() != std::char_traits<char>::eof())
+        return {};
+    return pixels;
+}
 void loadPresenter() {
     if (std::filesystem::exists("/sys/module/magicbox_present")) return;
     utsname kernel{};
@@ -113,13 +150,25 @@ bool eMagicBoxGame::restoreUIScheduling() {
     if (restored) m_uiScheduling.clear();
     return restored;
 }
-void eMagicBoxGame::start(const std::string &core, const std::string &rom, const std::string &save) {
+void eMagicBoxGame::start(const std::string &core, const std::string &rom, const std::string &save, bool scanlines) {
     if (active()) throw std::runtime_error("Önce açık oyunu kapatın.");
-    if (core != "cps1" && core != "cps2" && core != "neogeo") throw std::runtime_error("Oyun çekirdeği geçersiz.");
-    const std::string binary = "/usr/lib/magicbox/games/magicbox-game-" + core;
+    const bool recompile = core == MagicBoxRecompile::Category;
+    if (!recompile && !MagicBoxGames::valid(core)) throw std::runtime_error("Oyun çekirdeği geçersiz.");
+    const auto path = std::filesystem::path(rom);
+    const std::string romID = path.stem().string();
+    const bool whdload = core == "amiga" && MagicBoxGames::normalizedExtension(path.extension().string()) == ".lha";
+    const std::string runner = whdload ? "magicbox-game-amiga-whdload" : "magicbox-game-" + core;
+    std::string runtime = "/usr/lib/magicbox/games/";
+    // On receivers with a full flash root, the Mega Drive package lives on the HDD.
+    if (MagicBoxGames::megaDrive(core) && access((runtime + "magicbox-game-" + core).c_str(), X_OK))
+        runtime = "/media/hdd/games/.megadrive-runtime/";
+    if (whdload && access((runtime + runner).c_str(), X_OK))
+        runtime = "/media/hdd/games/.amiga-batocera/runtime/";
+    const std::string binary = recompile ? MagicBoxRecompile::executable(romID)
+                                         : runtime + runner;
     if (access(binary.c_str(), X_OK)) throw std::runtime_error("Oyun motoru kurulmamış.");
-    if (!std::filesystem::path(rom).is_absolute() || !std::filesystem::is_regular_file(rom) ||
-        std::filesystem::path(rom).extension() != ".zip") throw std::runtime_error("Oyun ZIP dosyası bulunamadı.");
+    if (!path.is_absolute() || !std::filesystem::is_regular_file(path) ||
+        !MagicBoxGames::accepts(recompile ? "cps1" : core, path.extension())) throw std::runtime_error("Uyumlu oyun dosyası bulunamadı.");
     loadPresenter();
     char directory[] = "/tmp/magicbox-game-XXXXXX";
     if (!mkdtemp(directory)) throw std::runtime_error("Oyun oturumu açılamadı.");
@@ -132,33 +181,72 @@ void eMagicBoxGame::start(const std::string &core, const std::string &rom, const
             throw std::runtime_error("Oyun görüntü sürücüsü meşgul veya uyumsuz.");
         if (gMainDC::getInstance(m_display) || !m_display || m_display->size() != eSize(1280,720))
             throw std::runtime_error("Oyun için 720p ekran gerekiyor.");
+        if (scanlines) stageScanlines(m_presenter);
+        std::string bezelCore = core;
+        if (recompile)
+            for (const auto &game : MagicBoxRecompile::Games)
+                if (game.id == romID) {
+                    bezelCore = game.originalCore;
+                    break;
+                }
+        const auto bezel = readBezel(bezelCore, romID);
+        uint32_t leaseBytes = bezel.empty() ? LeaseBytes : MB_PRESENT_BEZEL_LEASE_BYTES;
+        auto *accel = gAccel::getInstance();
+        if (!accel) throw std::runtime_error("Oyun için yeterli ekran belleği ayrılamadı.");
+        if (!bezel.empty()) {
+            // Release the cached wallpaper after pending GUI paint commands drain.
+            // The next GUI paint reloads it from the installed theme.
+            if (m_display->acquireExternalDisplay())
+                throw std::runtime_error("Ekran oyun motoruna devredilemedi.");
+            m_displayOwned = true;
+            releaseMagicBoxBackground();
+        }
         m_lease = new gUnmanagedSurface();
-        m_lease->bpp = 32; m_lease->bypp = 4; m_lease->x = LeaseBytes/4;
-        m_lease->y = 1; m_lease->stride = LeaseBytes;
-        if (!gAccel::getInstance() || gAccel::getInstance()->accelAlloc(m_lease))
-            throw std::runtime_error("Oyun için yeterli ekran belleği ayrılamadı.");
+        m_lease->bpp = 32; m_lease->bypp = 4; m_lease->y = 1;
+        m_lease->x = leaseBytes/4; m_lease->stride = leaseBytes;
+        if (accel->accelAlloc(m_lease)) {
+            if (leaseBytes == LeaseBytes) throw std::runtime_error("Oyun için yeterli ekran belleği ayrılamadı.");
+            leaseBytes = LeaseBytes;
+            m_lease->x = leaseBytes/4; m_lease->stride = leaseBytes;
+            if (accel->accelAlloc(m_lease)) throw std::runtime_error("Oyun için yeterli ekran belleği ayrılamadı.");
+        }
         fb_fix_screeninfo fixed{};
         const int fb = open("/dev/fb0", O_RDONLY | O_CLOEXEC);
         const int fbResult = fb < 0 ? -1 : ioctl(fb, FBIOGET_FSCREENINFO, &fixed);
         if (fb >= 0) close(fb);
         const uint64_t physical = static_cast<uint32_t>(m_lease->data_phys);
         if (fbResult || physical < fixed.smem_start || physical - fixed.smem_start > fixed.smem_len ||
-            LeaseBytes > fixed.smem_len - (physical - fixed.smem_start))
+            leaseBytes > fixed.smem_len - (physical - fixed.smem_start))
             throw std::runtime_error("Oyun ekran belleği sınırları geçersiz.");
         const auto leaseOffset = static_cast<uint32_t>(physical - fixed.smem_start);
+        if (leaseBytes == MB_PRESENT_BEZEL_LEASE_BYTES) {
+            const mb_present_bezel artwork{reinterpret_cast<uintptr_t>(bezel.data())};
+            const unsigned long command = bezel.size() == MB_PRESENT_PORTRAIT_BEZEL_BYTES
+                ? MB_PRESENT_PORTRAIT_BEZEL : MB_PRESENT_BEZEL;
+            if (ioctl(m_presenter, command, &artwork))
+                eWarning("[MagicBox Games] Bezel upload failed: %s", strerror(errno));
+        }
         m_fd = open((m_directory + "/shared").c_str(), O_CREAT | O_EXCL | O_RDWR | O_CLOEXEC, 0600);
         if (m_fd < 0 || ftruncate(m_fd, sizeof(Shared))) throw std::runtime_error("Oyun belleği açılamadı.");
         m_shared = static_cast<Shared *>(mmap(nullptr, sizeof(Shared), PROT_READ | PROT_WRITE, MAP_SHARED, m_fd, 0));
         if (m_shared == MAP_FAILED) { m_shared = nullptr; throw std::runtime_error("Oyun belleği eşlenemedi."); }
         new(m_shared) Shared();
-        std::vector<std::string> values = {binary, "--core", binary, "--rom", rom,
+        const std::string library = whdload ? runtime + "puae2021_libretro.so" :
+            MagicBoxGames::libretro(core) ? runtime + core + "_libretro.so" : binary;
+        std::vector<std::string> values = {binary, "--core", library, "--rom", rom,
             "--shared", m_directory + "/shared", "--save", save.empty() ? m_directory : save,
             "--present-fd", std::to_string(m_presenter), "--lease-offset", std::to_string(leaseOffset),
-            "--lease-bytes", std::to_string(LeaseBytes), "--direct", "1"};
+            "--lease-bytes", std::to_string(leaseBytes), "--direct", "1"};
+        if (core == "amiga") {
+            values.push_back("--system");
+            values.push_back(whdload ? "/media/hdd/games/bios/amiga-whdload" : MagicBoxGames::AmigaFirmware);
+        }
         std::vector<char *> arguments; for (auto &value : values) arguments.push_back(&value[0]); arguments.push_back(nullptr);
         const int log = open((m_directory + "/worker.log").c_str(), O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0600);
         if (log < 0) throw std::runtime_error("Oyun günlüğü açılamadı.");
-        if (m_display->acquireExternalDisplay()) { close(log); throw std::runtime_error("Ekran oyun motoruna devredilemedi."); }
+        if (!m_displayOwned && m_display->acquireExternalDisplay()) {
+            close(log); throw std::runtime_error("Ekran oyun motoruna devredilemedi.");
+        }
         m_displayOwned = true;
         lowerUIScheduling();
         const int descriptors = std::min<long>(65536, sysconf(_SC_OPEN_MAX));
@@ -198,7 +286,7 @@ bool eMagicBoxGame::cleanup() {
     if (m_fd >= 0) close(m_fd);
     m_fd = -1; m_pid = -1; m_restoreFailed = false;
     if (!m_directory.empty()) {
-        for (const auto *name : {"shared", "worker.log"}) unlink((m_directory + "/" + name).c_str());
+        for (const auto *name : {"shared", "worker.log", "initial.save", "initial.result"}) unlink((m_directory + "/" + name).c_str());
         rmdir(m_directory.c_str()); m_directory.clear();
     }
     return true;
@@ -219,6 +307,14 @@ bool eMagicBoxGame::key(int code, int flags) {
     if (code == KEY_EXIT || code == KEY_MENU || code == KEY_STOP) { if (!(flags & eRCKey::flagBreak)) stop(); return true; }
     if (code == KEY_PLAYPAUSE || code == KEY_PAUSE) {
         if (!(flags & (eRCKey::flagBreak | eRCKey::flagRepeat | eRCKey::flagLong))) { if(m_shared)m_shared->paused.store(!m_shared->paused.load()); }
+        return true;
+    }
+    if (code == KEY_YELLOW && MagicBoxGames::computer(m_core)) {
+        if (m_shared && m_shared->ready.load() && m_shared->paused.load() &&
+            !(flags & (eRCKey::flagBreak | eRCKey::flagRepeat | eRCKey::flagLong))) {
+            std::ofstream request(m_directory + "/initial.save");
+            request << "save\n";
+        }
         return true;
     }
     int bit = -1;
@@ -273,6 +369,9 @@ std::string eMagicBoxGame::metrics() const {
     auto string=[&](const char *key,const std::string &s){ json_object_object_add(value,key,json_object_new_string(s.c_str())); };
     boolean("game_active",active()); boolean("game_ready",m_shared&&m_shared->ready.load());
     boolean("game_paused",m_shared&&m_shared->paused.load()); boolean("game_restore_failed",m_restoreFailed);
+    int initialSaved = -1;
+    if (MagicBoxGames::computer(m_core)) { std::ifstream result(m_directory + "/initial.result"); result >> initialSaved; }
+    integer("game_initial_saved",initialSaved < 0 ? 0 : initialSaved ? 2 : 1);
     boolean("game_vsync",true); boolean("game_frame_skip",false); boolean("game_ready_frame_overwrite",false);
     boolean("game_surface_accelerated",m_displayOwned); boolean("game_benchmark",m_benchmark);
     string("game_renderer","nexus-vsync-fifo"); string("game_core",m_core); string("game_name",m_name);
@@ -294,6 +393,11 @@ std::string eMagicBoxGame::metrics() const {
     integer("game_pcm_state",m_shared?m_shared->pcmState.load():0);
     integer("game_audio_queued_frames",m_shared?m_shared->queuedAudioFrames.load():0);
     integer("game_duration_ms",m_shared?m_shared->durationMs.load():0);
+    integer("game_pad_count",m_shared?m_shared->padCount.load():0);
+    integer("game_pad_input_1",m_shared?m_shared->padInput[0].load():0);
+    integer("game_pad_input_2",m_shared?m_shared->padInput[1].load():0);
+    integer("game_pad_events",m_shared?m_shared->padEvents.load():0);
+    integer("game_pad_connects",m_shared?m_shared->padConnects.load():0);
     std::string result=json_object_to_json_string_ext(value,JSON_C_TO_STRING_PLAIN);json_object_put(value);return result;
 }
 void eMagicBoxGame::renderer(int mode) {

@@ -1,0 +1,207 @@
+--- a/src/burn/drv/neogeo/neogeo.cpp
++++ b/src/burn/drv/neogeo/neogeo.cpp
+@@ -65,6 +65,9 @@
+ }
+ 
+ // This function loads and pre-processes the sprite data
++extern "C" UINT8 *magicboxNeoMapBuffer(size_t bytes, const char *purpose);
++extern "C" void magicboxNeoUnmapBuffer(UINT8 *data, size_t bytes);
++
+ INT32 NeoLoadSprites(INT32 nOffset, INT32 nNum, UINT8* pDest, UINT32 nSpriteSize)
+ {
+ 	struct BurnRomInfo ri;
+@@ -87,15 +90,23 @@
+ 			}
+ 		}
+ 
+-		pBuf1 = (UINT8*)BurnMalloc(nRomSize * 2);
+-		if (pBuf1 == NULL)
++		const size_t scratchBytes = size_t(nRomSize) * 2;
++		if (nSpriteSize >= 48 * 1024 * 1024)
++			pBuf1 = magicboxNeoMapBuffer(scratchBytes, "sprite-decode");
++		const bool mapped = pBuf1 != NULL;
++		if (!mapped)
++			pBuf1 = (UINT8*)BurnMalloc(scratchBytes);
++		if (!pBuf1)
+ 			return 1;
+ 
+ 		if ((BurnDrvGetHardwareCode() & HARDWARE_PUBLIC_MASK) == HARDWARE_SNK_DEDICATED_PCB)
+       {
+ 			pBuf2 = (UINT8*)BurnMalloc(nRomSize * 2);
+-			if (pBuf2 == NULL)
++			if (pBuf2 == NULL) {
++				if (mapped) magicboxNeoUnmapBuffer(pBuf1, scratchBytes);
++				else BurnFree(pBuf1);
+ 				return 1;
++			}
+ 		}
+ 
+ 		for (INT32 i = 0; i < (nNum >> 1); i++)
+@@ -154,7 +165,8 @@
+ 		}
+ 
+ 		BurnFree(pBuf2);
+-		BurnFree(pBuf1);
++		if (mapped) magicboxNeoUnmapBuffer(pBuf1, scratchBytes);
++		else BurnFree(pBuf1);
+ 	} else {
+ 		nSpriteSize = 0;
+ 
+--- a/src/burn/drv/neogeo/neo_run.cpp
++++ b/src/burn/drv/neogeo/neo_run.cpp
+@@ -64,6 +64,31 @@
+ #include "cd_interface.h"
+ #include "burn_ym2610.h"
+ #include "bitswap.h"
++
++extern "C" UINT8 *magicboxNeoMapBuffer(size_t bytes, const char *purpose);
++extern "C" bool magicboxNeoFlushBuffer(UINT8 *data, size_t bytes);
++extern "C" void magicboxNeoUnmapBuffer(UINT8 *data, size_t bytes);
++
++static size_t mappedAudioBytes[MAX_SLOT][2];
++
++static UINT8 *allocateAdpcmBuffer(size_t bytes, unsigned slot, unsigned bank, bool largeCartridge)
++{
++   UINT8 *mapped = largeCartridge ? magicboxNeoMapBuffer(bytes, "adpcm") : NULL;
++   if (!mapped) return (UINT8*)BurnMalloc(bytes);
++   mappedAudioBytes[slot][bank] = bytes;
++   return mapped;
++}
++
++static void freeAdpcmBuffer(UINT8 *&buffer, unsigned slot, unsigned bank)
++{
++   if (mappedAudioBytes[slot][bank]) {
++      magicboxNeoUnmapBuffer(buffer, mappedAudioBytes[slot][bank]);
++      mappedAudioBytes[slot][bank] = 0;
++      buffer = NULL;
++   } else {
++      BurnFree(buffer);
++   }
++}
+ #ifdef WANT_NEOGEOCD
+ #include "neocdlist.h"
+ #endif
+@@ -751,7 +776,8 @@
+       }
+ 
+       // Load sprite data
+-      NeoLoadSprites(pInfo->nSpriteOffset, pInfo->nSpriteNum, NeoSpriteROM[nNeoActiveSlot], nSpriteSize[nNeoActiveSlot]);
++      if (NeoLoadSprites(pInfo->nSpriteOffset, pInfo->nSpriteNum, NeoSpriteROM[nNeoActiveSlot], nSpriteSize[nNeoActiveSlot]))
++         return 1;
+ 
+       NeoTextROM[nNeoActiveSlot] = (UINT8*)BurnMalloc(nNeoTextROMSize[nNeoActiveSlot]);
+       if (NeoTextROM[nNeoActiveSlot] == NULL) {
+@@ -831,12 +857,14 @@
+       NeoDecodeSprites(NeoSpriteROM[nNeoActiveSlot], nSpriteSize[nNeoActiveSlot]);
+    }
+ 
++   const bool largeCartridge = nSpriteSize[nNeoActiveSlot] >= 48 * 1024 * 1024;
+    if (pInfo->nADPCMANum) {
+       char* pName;
+       struct BurnRomInfo ri;
+       UINT8* pADPCMData;
+ 
+-      YM2610ADPCMAROM[nNeoActiveSlot]	= (UINT8*)BurnMalloc(nYM2610ADPCMASize[nNeoActiveSlot]);
++      YM2610ADPCMAROM[nNeoActiveSlot] =
++         allocateAdpcmBuffer(nYM2610ADPCMASize[nNeoActiveSlot], nNeoActiveSlot, 0, largeCartridge);
+       if (YM2610ADPCMAROM[nNeoActiveSlot] == NULL) {
+ #ifdef WII_VM
+          printf("Loading YM2610ADPCMAROM failed. Not enough memory! exiting...\r");
+@@ -878,7 +906,8 @@
+ 
+    if (pInfo->nADPCMBNum)
+    {
+-      YM2610ADPCMBROM[nNeoActiveSlot]	= (UINT8*)BurnMalloc(nYM2610ADPCMBSize[nNeoActiveSlot]);
++      YM2610ADPCMBROM[nNeoActiveSlot] =
++         allocateAdpcmBuffer(nYM2610ADPCMBSize[nNeoActiveSlot], nNeoActiveSlot, 1, largeCartridge);
+       if (YM2610ADPCMBROM[nNeoActiveSlot] == NULL)
+       {
+ #ifdef WII_VM
+@@ -904,6 +933,12 @@
+       YM2610ADPCMBROM[nNeoActiveSlot] = YM2610ADPCMAROM[nNeoActiveSlot];
+       nYM2610ADPCMBSize[nNeoActiveSlot] = nYM2610ADPCMASize[nNeoActiveSlot];
+    }
++   if (mappedAudioBytes[nNeoActiveSlot][0] &&
++       !magicboxNeoFlushBuffer(YM2610ADPCMAROM[nNeoActiveSlot], mappedAudioBytes[nNeoActiveSlot][0]))
++      return 1;
++   if (mappedAudioBytes[nNeoActiveSlot][1] &&
++       !magicboxNeoFlushBuffer(YM2610ADPCMBROM[nNeoActiveSlot], mappedAudioBytes[nNeoActiveSlot][1]))
++      return 1;
+    return 0;
+ }
+ 
+@@ -3894,8 +3929,10 @@
+ 			BurnFree(Neo68KROM[nNeoActiveSlot]);						// 68K ROM
+ 			BurnFree(NeoVector[nNeoActiveSlot]);						// 68K vectors
+ 			BurnFree(NeoZ80ROM[nNeoActiveSlot]);						// Z80 ROM
+-			BurnFree(YM2610ADPCMAROM[nNeoActiveSlot]);
+-			BurnFree(YM2610ADPCMBROM[nNeoActiveSlot]);
++			if (YM2610ADPCMBROM[nNeoActiveSlot] == YM2610ADPCMAROM[nNeoActiveSlot])
++				YM2610ADPCMBROM[nNeoActiveSlot] = NULL;
++			freeAdpcmBuffer(YM2610ADPCMAROM[nNeoActiveSlot], nNeoActiveSlot, 0);
++			freeAdpcmBuffer(YM2610ADPCMBROM[nNeoActiveSlot], nNeoActiveSlot, 1);
+ 		}
+ 	}
+ #ifdef WANT_NEOGEOCD
+--- a/src/burn/drv/neogeo/d_neogeo.cpp
++++ b/src/burn/drv/neogeo/d_neogeo.cpp
+@@ -1,5 +1,6 @@
+ // FB Alpha Neo Geo driver module
+ 
++#include <algorithm>
+ #include "neogeo.h"
+ #include "bitswap.h"
+ 
+@@ -1362,24 +1363,38 @@
+ 
+ static void PCM2DecryptV2(const PCM2DecryptV2Info* const pInfo)
+ {
+-	// Decrypt V-ROMs
+ #ifdef WII_VM
+-	// the vrom file should already be decrypted.
++	// The Wii cache already contains decrypted samples.
+ 	return;
+ #endif
+-	UINT8* pTemp = (UINT8*)BurnMalloc(0x01000000);
+-
+-	if (pTemp) {
+-		memcpy(pTemp, YM2610ADPCMAROM[nNeoActiveSlot], 0x01000000);
+-
+-		for (INT32 i = 0; i < 0x01000000; i++) {
+-			INT32 nAddress = ((i & 0x00FEFFFE) | ((i & 0x00010000) >> 16) | ((i & 0x00000001) << 16)) ^ pInfo->nAddressOffset;
+-
+-			YM2610ADPCMAROM[nNeoActiveSlot][nAddress] = pTemp[(i + pInfo->nAddressXor) & 0xffffff] ^ pInfo->nDataXor[nAddress & 0x07];
+-		}
+-
+-		BurnFree(pTemp);
++	constexpr UINT32 size = 0x01000000;
++	UINT8* rom = YM2610ADPCMAROM[nNeoActiveSlot];
++
++	// The old full copy combined three address permutations with the byte XOR.
++	// Apply each permutation with bounded, sequential page access.
++	const UINT32 rotation = UINT32(pInfo->nAddressXor) & (size - 1);
++	if (rotation) {
++		std::reverse(rom, rom + rotation);
++		std::reverse(rom + rotation, rom + size);
++		std::reverse(rom, rom + size);
+ 	}
++
++	// Swap address bits zero and sixteen inside each 128 KiB block.
++	for (UINT32 base = 0; base < size; base += 0x20000)
++		for (UINT32 i = 1; i < 0x10000; i += 2)
++			std::swap(rom[base + i], rom[base + 0x10000 + i - 1]);
++
++	const UINT32 addressXor = pInfo->nAddressOffset;
++	if (addressXor) {
++		UINT32 half = 1;
++		while (half <= addressXor / 2) half <<= 1;
++		for (UINT32 base = 0; base < size; base += 2 * half)
++			for (UINT32 i = 0; i < half; ++i)
++				std::swap(rom[base + i], rom[base + (i ^ addressXor)]);
++	}
++
++	for (UINT32 i = 0; i < size; ++i)
++		rom[i] ^= pInfo->nDataXor[i & 7];
+ }
+ 
+ static void PCM2DecryptP2(const PCM2DecryptP2Info* const pInfo)

@@ -1,0 +1,52 @@
+Subject: [PATCH] Render accurate RGB565 output into a frontend-owned frame
+Upstream-Status: Inappropriate [Magic Box runtime]
+
+--- a/platform/libretro/libretro.c
++++ b/platform/libretro/libretro.c
+@@ -119,6 +119,8 @@
+ static int vout_16bit = 1;
+ static int vout_format = PDF_RGB555;
+ static void *vout_buf, *vout_ghosting_buf;
++#include "megadrive-frame-lease.h"
++
+ static int vout_width, vout_height, vout_offset;
+ static float vout_aspect = 0.0;
+ static int vout_ghosting = 0;
+@@ -2409,6 +2411,15 @@
+       update_audio_latency = false;
+    }
+ 
++
++   void *const original_vout = vout_buf;
++   if (vout_format == PDF_RGB555 && !(PicoIn.AHW & (PAHW_SMS | PAHW_PICO | PAHW_32X))) {
++      MagicBoxMegaDriveSoftwareFrame destination = {VOUT_MAX_WIDTH * VOUT_MAX_HEIGHT * 2, 0, NULL};
++      if (environ_cb(MAGICBOX_MEGADRIVE_SOFTWARE_FRAME, &destination) && destination.pixels) {
++         vout_buf = destination.pixels;
++         PicoDrawSetOutBuf(vout_buf, vout_width * 2);
++      }
++   }
+    PicoFrame();
+ 
+    /* Check whether frontend needs to be notified
+@@ -2428,6 +2439,10 @@
+     * a NULL buffer and return immediately */
+    if (PicoIn.skipFrame) {
+       video_cb(NULL, vout_width, vout_height, vout_width * 2);
++      if (vout_buf != original_vout) {
++         vout_buf = original_vout;
++         PicoDrawSetOutBuf(vout_buf, vout_width * 2);
++      }
+       return;
+    }
+ 
+@@ -2543,6 +2558,10 @@
+ #endif
+ 
+    video_cb((short *)buff, vout_width, vout_height, vout_width * 2);
++   if (vout_buf != original_vout) {
++      vout_buf = original_vout;
++      PicoDrawSetOutBuf(vout_buf, vout_width * 2);
++   }
+ }
+ 
+ void retro_init(void)

@@ -1,0 +1,51 @@
+--- a/magicbox_async_display.h
++++ b/magicbox_async_display.h
+@@ -52,7 +52,7 @@
+ #ifdef MB_ASYNC_RGB565_TRANSFER
+  static constexpr unsigned DeepPrefill=8, DeepPacedCapacity=10;
+  static constexpr unsigned RefillPrefill=12, RefillPacedCapacity=14;
+- static constexpr unsigned StartupPrefill=30, StartupCapacity=32,
++ static constexpr unsigned StartupPrefill=56, StartupCapacity=58,
+                            StartupFrames=720;
+  Slot slots[StartupCapacity];
+ #else
+@@ -68,7 +68,7 @@
+  std::thread worker;
+  void loop(){
+ #ifndef MB_ASYNC_TEST
+-  try{mbGamePinCPU(0);}catch(const std::exception &e){
++  try{mbGamePinCPU(1);}catch(const std::exception &e){
+    {std::lock_guard<std::mutex> lock(mutex);error=e.what();closing=true;}
+    changed.notify_all();return;
+   }
+@@ -83,6 +83,7 @@
+    unsigned selected;
+ #ifdef MB_ASYNC_PACED_QUEUE
+    bool flush;
++   unsigned readyCount;
+ #endif
+    {
+     std::unique_lock<std::mutex> lock(mutex);
+@@ -97,6 +98,7 @@
+     slots[selected].state=3;
+ #ifdef MB_ASYNC_PACED_QUEUE
+     flush=draining||closing;
++    readyCount=queued;
+     if(seenEpoch!=epoch){seenEpoch=epoch;due={};nextAck=ackCount=0;}
+     if(!flush)warming=false;
+ #endif
+@@ -104,9 +106,10 @@
+ #ifdef MB_ASYNC_PACED_QUEUE
+    if(period.count()&&!flush&&due.time_since_epoch().count()){
+-    auto earliest=due-std::chrono::milliseconds(3);
++    auto earliest=due-std::chrono::milliseconds(5);
+-    if(matchAckDeadline&&ackCount==ackHistory.size()){
+-     const auto deadline=ackHistory[nextAck]+std::chrono::milliseconds(962);
+-     if(deadline<earliest){earliest=deadline;++deadlineAdvances;}
++    if(matchAckDeadline&&readyCount>=2&&ackCount==ackHistory.size()){
++     const auto deadline=ackHistory[nextAck]+std::chrono::milliseconds(950);
++     const auto candidate=std::max(deadline,earliest-std::chrono::milliseconds(17));
++     if(candidate<earliest){earliest=candidate;++deadlineAdvances;}
+     }
+     if(Clock::now()<earliest)std::this_thread::sleep_until(earliest);
+    }

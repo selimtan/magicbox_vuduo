@@ -1,0 +1,35 @@
+--- a/source/magicbox-raster-worker.c
++++ b/source/magicbox-raster-worker.c
+@@ -4436,6 +4436,8 @@
+    }
+ }
+ 
++static unsigned raster_local_frames;
++
+ bool mbQueueRaster(void)
+ {
+    unsigned selected;
+@@ -4452,6 +4454,14 @@
+       return false;
+ 
+    pthread_mutex_lock(&raster_lock);
++   if ((raster_queued == RasterSlots && GFX.EndY + 1 == PPU.ScreenHeight) && !mbRasterFrameTicket && !GFX.StartY && (PPU.BGMode == 1 || PPU.BGMode == 2))
++   {
++      /* The queued jobs own older frames. The frontend still presents their
++       * fenced buffers in order, and this frame uses the main core's buffers. */
++      ++raster_local_frames;
++      pthread_mutex_unlock(&raster_lock);
++      return false;
++   }
+    if (raster_queued == RasterSlots)
+       ++raster_waiting;
+    while (raster_queued == RasterSlots)
+@@ -4491,6 +4501,8 @@
+    fprintf(stderr, "SNES_RASTER_WORKER jobs=%u waited=%u changed_pages=%u\n",
+            raster_jobs, raster_waiting, raster_changed_pages);
+    fprintf(stderr, "SNES_RASTER_AFFINITY cpu=0 result=%d\n", raster_affinity);
++   fprintf(stderr, "SNES_LOCAL_RASTER_FRAMES %u\n", raster_local_frames);
++   raster_local_frames = 0;
+ #ifdef MB_RASTER_REUSE_FRAME
+    fprintf(stderr, "SNES_RASTER_FRAME_CACHE reused=%u\n", raster_frame.reused);
+    raster_frame.have_inputs = raster_frame.have_pixels = false;

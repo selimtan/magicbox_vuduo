@@ -14,6 +14,10 @@ public:
 	int getTab() const;
 	void setFullscreen(bool fullscreen);
 	void setPlaybackState(bool available, const std::string &message);
+	void setGamePreviewVisible(bool visible);
+	bool gamePreviewVisible() const;
+	void setGamePreviewFrame(const ePtr<gPixmap> &frame, const eRect &rect = {});
+	bool gamePreviewHeld() const;
 	void restoreServiceSelection(const std::string& reference);
 	void reloadAccount();
 	void cancelAccount();
@@ -21,6 +25,8 @@ public:
 	void setSettings(const std::string &rows);
 	void showMessage(const std::string &message);
 	std::string getService() const;
+	std::string getGameVideo() const;
+	std::string getGameSnap() const;
 	std::string getName() const;
 	std::string getGroup() const;
 	int getSelection() const;
@@ -35,6 +41,7 @@ public:
 	// 11 Nostalji account form, 12 Nostalji account saved, 13 account error.
 	// 14 tab changed (invalidate pending explicit playback approvals).
 	// 15 native arcade game launch.
+	// 16 Games settings, 17 preview for the selected game.
 	sigc::signal<void(int)> requested;
 	std::string getMessage() const;
 	enum MagicBoxHomeActions {

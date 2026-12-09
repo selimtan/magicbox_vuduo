@@ -15,6 +15,13 @@ __pycache__/
 *.zip
 *.tar
 *.tar.gz
+!meta-magicbox/recipes-games/computers/files/snes-pgo-profile.tar.gz
+!meta-magicbox/recipes-games/computers/files/snes-pgo-static-profile.tar.gz
+!meta-magicbox/recipes-games/computers/files/snes-pgo-packed-profile.tar.gz
+!games/computers/megadrive-pete-pgo.tar.gz
+!meta-magicbox/recipes-games/computers/files/megadrive-pete-pgo.tar.gz
+!games/computers/megadrive-skidmarks-pgo.tar.gz
+!meta-magicbox/recipes-games/computers/files/megadrive-skidmarks-pgo.tar.gz
 *.log
 .env
 .env.*
@@ -27,3 +34,10 @@ favorites.json
 # Machine-to-machine handoff, local evidence and Git bundle (not for publication)
 /handoff/
 /.local/
+
+# Private emulator firmware, game media and generated memory states
+*.rom
+*.adf
+*.d64
+*.t64
+*.state.gz

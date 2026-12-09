@@ -1,0 +1,25 @@
+Subject: Allow a bounded longer startup when the Duo uses HDD memory
+Upstream-Status: Inappropriate [Magic Box launcher option]
+
+--- a/common/libretro.c
++++ b/common/libretro.c
+@@ -609,6 +609,10 @@
+ {
+     static char engine_root[PATH_LEN];
+     unsigned t0;
++    const char *disk_memory = get_option("magicbox_openbor_disk_memory");
++    /* Large modules on the Duo can be making progress while the kernel
++     * exchanges resident data with the dedicated HDD swap file. */
++    const unsigned startup_timeout_ms = disk_memory && !strcmp(disk_memory, "enabled") ? 900000 : 300000;
+ 
+     engine = engines[idx].get();
+     if (engine->api_version != OB_API_VERSION)
+@@ -658,7 +662,7 @@
+     {
+         frame_ready = 0;
+         co_switch(engine_thread);
+-        if (host_realtime_ms() - t0 > 300000)
++        if (host_realtime_ms() - t0 > startup_timeout_ms)
+         {
+             snprintf(last_error, sizeof(last_error), "The game took too long to load");
+             break;

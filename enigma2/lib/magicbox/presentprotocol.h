@@ -3,6 +3,22 @@
 #include <linux/types.h>
 #include <linux/ioctl.h>
 #define MB_PRESENT_VERSION 2
+/* Advertised in input.reserved[0]; source-writer CPU in blit.reserved[1]. */
+#define MB_PRESENT_CPU1_INPUT 4u
+#define MB_PRESENT_UPLOAD_AHEAD 8u
+/* Packed rows of 160 left and 160 right opaque XRGB8888 pixels. */
+#define MB_PRESENT_BEZEL_STRIP 160u
+#define MB_PRESENT_PORTRAIT_BEZEL_STRIP 370u
+#define MB_PRESENT_BEZEL_ROWS 720u
+#define MB_PRESENT_BEZEL_BYTES (2u * MB_PRESENT_BEZEL_STRIP * MB_PRESENT_BEZEL_ROWS * 4u)
+#define MB_PRESENT_PORTRAIT_BEZEL_BYTES (2u * MB_PRESENT_PORTRAIT_BEZEL_STRIP * MB_PRESENT_BEZEL_ROWS * 4u)
+#define MB_PRESENT_BEZEL_LEASE_BYTES (133u * 65536u)
+struct mb_present_bezel { __u64 pixels; };
+#define MB_PRESENT_SCANLINE_WIDTH 15
+#define MB_PRESENT_SCANLINE_HEIGHT 4
+struct mb_present_scanlines {
+ __u8 rgb[MB_PRESENT_SCANLINE_HEIGHT][MB_PRESENT_SCANLINE_WIDTH][3];
+};
 struct mb_present_start {
  __u32 version,width,height,target_format;
  __u32 offset[2],pitch,span,output_width,output_height,lease_offset,lease_bytes;
@@ -24,4 +40,9 @@ struct mb_present_status {
 #define MB_PRESENT_BLIT _IOW('M',0x45,struct mb_present_blit)
 #define MB_PRESENT_CONFIG _IOR('M',0x46,struct mb_present_start)
 #define MB_PRESENT_INVALIDATE _IO('M',0x47)
+#define MB_PRESENT_BEZEL _IOW('M',0x48,struct mb_present_bezel)
+#define MB_PRESENT_SCANLINES _IOW('M',0x49,struct mb_present_scanlines)
+#define MB_PRESENT_BLIT_AHEAD _IOW('M',0x4c,struct mb_present_blit)
+#define MB_PRESENT_DRAIN _IO('M',0x4d)
+#define MB_PRESENT_PORTRAIT_BEZEL _IOW('M',0x4a,struct mb_present_bezel)
 #endif

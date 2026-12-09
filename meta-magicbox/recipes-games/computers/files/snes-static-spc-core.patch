@@ -1,0 +1,51 @@
+--- a/source/apu.c
++++ b/source/apu.c
+@@ -33,6 +33,8 @@
+    }
+ }
+ 
++SAPUTimedOpcode S9xAPUTimedOpcodes[256];
++
+ void S9xResetAPU()
+ {
+    int32_t i, j;
+@@ -81,7 +83,11 @@
+    IAPU.TwoCycles = IAPU.OneCycle * 2;
+ 
+    for (i = 0; i < 256; i++)
++   {
+       S9xAPUCycles [i] = S9xAPUCycleLengths [i] * IAPU.OneCycle;
++      S9xAPUTimedOpcodes[i].cycles = S9xAPUCycles[i];
++      S9xAPUTimedOpcodes[i].execute = S9xApuOpcodes[i];
++   }
+ 
+    APU.DSP [APU_ENDX] = 0;
+    APU.DSP [APU_KOFF] = 0;
+--- a/source/spc700.h
++++ b/source/spc700.h
+@@ -62,12 +62,20 @@
+ /* Needed by ILLUSION OF GAIA */
+ #define ONE_APU_CYCLE 21
+ 
+-#define APU_EXECUTE1() \
+-{ \
+-    APU.Cycles += S9xAPUCycles [*IAPU.PC]; \
+-    (*S9xApuOpcodes[*IAPU.PC]) (); \
+-}
++typedef struct
++{
++   void (*execute)(void);
++   uint32_t cycles;
++} SAPUTimedOpcode;
+ 
++extern SAPUTimedOpcode S9xAPUTimedOpcodes[256];
++
++#define APU_EXECUTE1() do { \
++   const SAPUTimedOpcode *const op = &S9xAPUTimedOpcodes[*IAPU.PC]; \
++   APU.Cycles += op->cycles; \
++   op->execute(); \
++} while (0)
++
+ #define APU_EXECUTE() \
+ if (IAPU.APUExecuting) \
+     while (APU.Cycles <= CPU.Cycles) \
