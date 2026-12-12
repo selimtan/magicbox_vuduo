@@ -136,6 +136,7 @@ def inspect_volume(source, size, leb, patterns):
         forbidden = {'etc/enigma2/magicbox-iptv/account.json',
                      'etc/enigma2/magicbox-nostalji/account.json',
                      'etc/enigma2/magicbox-favorites/favorites.json',
+                     'etc/enigma2/magicbox-radio/recent.json',
                      'etc/enigma2/magicbox-games/paths.json',
                      'etc/enigma2/magicbox-media/resume.json'}
 

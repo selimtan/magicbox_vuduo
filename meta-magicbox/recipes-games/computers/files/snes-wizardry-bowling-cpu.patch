@@ -1,0 +1,210 @@
+--- a/source/cpuops.c
++++ b/source/cpuops.c
+@@ -4367,6 +4367,136 @@
+    } while (++steps < 8 && CPU.PC == start && mbDraculaCanContinue());
+ }
+ 
++unsigned mbWizardryObjectBlocks;
++
++#define MB_WIZARDRY_STEP(op) do { \
++   MB_DRACULA_OP(op); \
++   if (!mbDraculaCanContinue()) return; \
++} while (0)
++
++static INLINE void mbWizardryObjects0(void)
++{
++   ++mbWizardryObjectBlocks;
++   MB_WIZARDRY_STEP(Op0AM0);
++   MB_WIZARDRY_STEP(Op0AM0);
++   MB_WIZARDRY_STEP(Op83M0);
++   MB_WIZARDRY_STEP(OpA3M0);
++   MB_WIZARDRY_STEP(Op4AM0);
++   MB_WIZARDRY_STEP(Op4AM0);
++   MB_WIZARDRY_STEP(Op83M0);
++   MB_WIZARDRY_STEP(OpA3M0);
++   MB_WIZARDRY_STEP(Op29M0);
++   MB_WIZARDRY_STEP(Op0AM0);
++   MB_WIZARDRY_STEP(OpAAX0);
++   MB_WIZARDRY_STEP(OpBFM0);
++   MB_WIZARDRY_STEP(Op29M0);
++   MB_DRACULA_OP(Op83M0);
++}
++
++static INLINE void mbWizardryObjects1(void)
++{
++   ++mbWizardryObjectBlocks;
++   MB_WIZARDRY_STEP(OpC2);
++   MB_WIZARDRY_STEP(OpA3M0);
++   MB_WIZARDRY_STEP(OpAAX0);
++   MB_WIZARDRY_STEP(OpBFM0);
++   MB_WIZARDRY_STEP(Op29M0);
++   MB_WIZARDRY_STEP(Op83M0);
++   MB_WIZARDRY_STEP(OpA3M0);
++   MB_WIZARDRY_STEP(OpAAX0);
++   MB_WIZARDRY_STEP(OpBFM0);
++   MB_WIZARDRY_STEP(Op23M0);
++   MB_DRACULA_OP(OpF0);
++}
++
++static INLINE void mbWizardryObjects2(void)
++{
++   ++mbWizardryObjectBlocks;
++   MB_WIZARDRY_STEP(OpC2);
++   MB_WIZARDRY_STEP(OpA3M0);
++   MB_WIZARDRY_STEP(OpAAX0);
++   MB_WIZARDRY_STEP(OpE2);
++   MB_WIZARDRY_STEP(OpA3M1);
++   MB_WIZARDRY_STEP(Op9FM1);
++   MB_WIZARDRY_STEP(OpC2);
++   MB_WIZARDRY_STEP(OpBFM0);
++   MB_WIZARDRY_STEP(Op29M0);
++   MB_WIZARDRY_STEP(Op18);
++   MB_WIZARDRY_STEP(Op6DM0);
++   MB_WIZARDRY_STEP(Op83M0);
++   MB_WIZARDRY_STEP(OpE2);
++   MB_WIZARDRY_STEP(OpADM1);
++   MB_DRACULA_OP(OpD0);
++}
++
++static INLINE void mbWizardryObjects3(void)
++{
++   ++mbWizardryObjectBlocks;
++   MB_WIZARDRY_STEP(OpC2);
++   MB_WIZARDRY_STEP(OpBFM0);
++   MB_WIZARDRY_STEP(Op9FM0);
++   MB_DRACULA_OP(Op4C);
++}
++
++#undef MB_WIZARDRY_STEP
++
++unsigned mbBowlingCounterLoops, mbBowlingWaitLoops;
++uint64_t mbBowlingBatchedLoops;
++
++static INLINE void mbBowlingCounter(uint8_t *start)
++{
++   const int32_t before = CPU.Cycles;
++   MB_DRACULA_OP(OpEEM1);
++   if (!mbDraculaCanContinue()) return;
++   MB_DRACULA_OP(OpD0);
++   if (!mbDraculaCanContinue()) return;
++   if (CPU.PC == start + 5)
++   {
++      MB_DRACULA_OP(OpEEM1);
++      if (!mbDraculaCanContinue()) return;
++   }
++   if (CPU.PC != start + 8) return;
++   MB_DRACULA_OP(OpA5M1);
++   if (!mbDraculaCanContinue()) return;
++   MB_DRACULA_OP(OpF0);
++   ++mbBowlingCounterLoops;
++   if (CPU.PC != start || CPU.BranchSkip || !mbDraculaCanContinue() ||
++       (Settings.Shutdown && CPU.WaitAddress == start))
++      return;
++
++   const unsigned countAddress = ICPU.ShiftedDB | 0x101;
++   const unsigned flagAddress = (uint16_t)(ICPU.Registers.D.W + 0x63);
++   const unsigned block = countAddress >> MEMMAP_SHIFT;
++   if (flagAddress >= 0x2000 || flagAddress == 0x101 || flagAddress == 0x102 ||
++       Memory.Map[block] != Memory.RAM || Memory.WriteMap[block] != Memory.RAM ||
++       Memory.Map[flagAddress >> MEMMAP_SHIFT] != Memory.RAM)
++      return;
++   uint8_t *const counter = Memory.RAM + (countAddress & 0xffff);
++   const int32_t elapsed = CPU.Cycles - before;
++   if (elapsed <= 0 || !*counter)
++      return;
++
++   /* Leave the rollover and all interrupt boundaries to the original opcodes. */
++   unsigned loops = (CPU.NextEvent - CPU.Cycles - 1) / elapsed;
++   const unsigned beforeRollover = 255 - *counter;
++   if (loops > beforeRollover) loops = beforeRollover;
++   *counter += loops;
++   CPU.Cycles += loops * elapsed;
++   mbBowlingBatchedLoops += loops;
++}
++
++static INLINE void mbBowlingWait(uint8_t *start)
++{
++   unsigned loops = 0;
++   do
++   {
++      MB_DRACULA_OP(OpE4X1);
++      if (!mbDraculaCanContinue()) return;
++      MB_DRACULA_OP(OpD0);
++      ++mbBowlingWaitLoops;
++   } while (++loops < 8 && CPU.PC == start && mbDraculaCanContinue());
++}
++
+ #undef MB_DRACULA_OP
+ 
+ #include "cpuexec.c"
+--- a/source/cpuexec.c
++++ b/source/cpuexec.c
+@@ -324,6 +324,28 @@
+       {0xe25, {0xcd, 0x40, 0x21, 0xd0, 0xfb}, PollCompareNotEqual},
+       {0xb03, {0xcd, 0x40, 0x21, 0xd0, 0xfb}, PollCompareNotEqual},
+    };
++   const bool wizardry = !Settings.PAL && Memory.CalculatedSize == 0x400000 &&
++      !memcmp(Memory.ROM + 0x7fc0, "Wizardry 1 2 3", 14);
++   static const uint8_t wizardryObjects0Code[] = {0x0a,0x0a,0x83,0x03,0xa3,0x01,0x4a,0x4a,0x83,0x05,0xa3,0x01,0x29,0x03,0x00,0x0a,0xaa,0xbf,0x86,0xe2,0x81,0x29,0xff,0x00,0x83,0x07};
++   uint8_t *const wizardryObjects0 = Memory.ROM + 0x9e97;
++   const bool wizardryObjects0Valid = wizardry && !memcmp(wizardryObjects0, wizardryObjects0Code, sizeof(wizardryObjects0Code));
++   static const uint8_t wizardryObjects1Code[] = {0xc2,0x20,0xa3,0x03,0xaa,0xbf,0x00,0xe8,0x7e,0x29,0xff,0x00,0x83,0x09,0xa3,0x05,0xaa,0xbf,0x00,0xea,0x7e,0x23,0x07,0xf0,0x08};
++   uint8_t *const wizardryObjects1 = Memory.ROM + 0x9eb1;
++   const bool wizardryObjects1Valid = wizardry && !memcmp(wizardryObjects1, wizardryObjects1Code, sizeof(wizardryObjects1Code));
++   static const uint8_t wizardryObjects2Code[] = {0xc2,0x20,0xa3,0x03,0xaa,0xe2,0x20,0xa3,0x09,0x9f,0x00,0xeb,0x7e,0xc2,0x20,0xbf,0x01,0xe8,0x7e,0x29,0xff,0x00,0x18,0x6d,0x24,0x02,0x83,0x09,0xe2,0x20,0xad,0xfd,0x01,0xd0,0x1b};
++   uint8_t *const wizardryObjects2 = Memory.ROM + 0x9f2a;
++   const bool wizardryObjects2Valid = wizardry && !memcmp(wizardryObjects2, wizardryObjects2Code, sizeof(wizardryObjects2Code));
++   static const uint8_t wizardryObjects3Code[] = {0xc2,0x20,0xbf,0x02,0xe8,0x7e,0x9f,0x02,0xeb,0x7e,0x4c,0x8d,0x9e};
++   uint8_t *const wizardryObjects3 = Memory.ROM + 0x9f70;
++   const bool wizardryObjects3Valid = wizardry && !memcmp(wizardryObjects3, wizardryObjects3Code, sizeof(wizardryObjects3Code));
++   static const uint8_t bowlingLoop[] = {0xee,1,1,0xd0,3,0xee,2,1,0xa5,0x63,0xf0,0xf4};
++   static const uint8_t bowlingWaitCode[] = {0xe4,0x63,0xd0,0xfc,0x28,0x60};
++   uint8_t *const bowlingCounter = Memory.ROM + 0x6adc;
++   uint8_t *const bowlingWait = Memory.ROM + 0x6aef;
++   const bool bowling = !Settings.PAL && Memory.CalculatedSize == 0x80000 &&
++      !memcmp(Memory.ROM + 0x7fc0, "SUPER BOWLING", 13) &&
++      !memcmp(bowlingCounter, bowlingLoop, sizeof(bowlingLoop)) &&
++      !memcmp(bowlingWait, bowlingWaitCode, sizeof(bowlingWaitCode));
+    struct { uint8_t *start; enum MBPollingOperation op; } active[3];
+    unsigned active_count = 0;
+    unsigned index;
+@@ -387,6 +409,18 @@
+ 
+          if (dracula && ICPU.S9xOpcodes == S9xOpcodesM0X0 && CPU.PC == idle)
+             mbDraculaIdle();
++         else if (wizardryObjects0Valid && ICPU.S9xOpcodes == S9xOpcodesM0X0 && CPU.PC == wizardryObjects0)
++            mbWizardryObjects0();
++         else if (wizardryObjects1Valid && ICPU.S9xOpcodes == S9xOpcodesM0X0 && CPU.PC == wizardryObjects1)
++            mbWizardryObjects1();
++         else if (wizardryObjects2Valid && ICPU.S9xOpcodes == S9xOpcodesM1X0 && CPU.PC == wizardryObjects2)
++            mbWizardryObjects2();
++         else if (wizardryObjects3Valid && ICPU.S9xOpcodes == S9xOpcodesM1X0 && CPU.PC == wizardryObjects3)
++            mbWizardryObjects3();
++         else if (bowling && ICPU.S9xOpcodes == S9xOpcodesM1X1 && CPU.PC == bowlingCounter)
++            mbBowlingCounter(bowlingCounter);
++         else if (bowling && ICPU.S9xOpcodes == S9xOpcodesM1X1 && CPU.PC == bowlingWait)
++            mbBowlingWait(bowlingWait);
+          else if (dracula && ICPU.S9xOpcodes == S9xOpcodesM0X0 && CPU.PC == countdown)
+             mbDraculaCountdown(countdown);
+          else
+--- a/libretro.c
++++ b/libretro.c
+@@ -473,10 +473,18 @@
+ extern unsigned mbDraculaDispatches;
+ extern unsigned mbArcadePollDispatches;
+ 
++extern unsigned mbWizardryObjectBlocks;
++
++extern unsigned mbBowlingCounterLoops, mbBowlingWaitLoops;
++extern uint64_t mbBowlingBatchedLoops;
++
+ void retro_deinit(void)
+ {
+    fprintf(stderr, "SNES_DRACULA_DISPATCHES %u\n", mbDraculaDispatches);
+    fprintf(stderr, "SNES_ARCADE_POLL_DISPATCHES %u\n", mbArcadePollDispatches);
++   fprintf(stderr, "SNES_WIZARDRY_OBJECT_BLOCKS %u\n", mbWizardryObjectBlocks);
++   fprintf(stderr, "SNES_BOWLING_COUNTER %u %u %llu\n", mbBowlingCounterLoops, mbBowlingWaitLoops,
++           (unsigned long long)mbBowlingBatchedLoops);
+    mbFinishRaster();
+    mbReportFixedPalette();
+    if (Settings.SPC7110)

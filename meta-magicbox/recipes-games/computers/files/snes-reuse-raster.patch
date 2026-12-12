@@ -1,0 +1,268 @@
+--- a/libretro.c
++++ b/libretro.c
+@@ -427,6 +427,9 @@
+ #endif
+ }
+ 
++void mbInvalidateRasterReuse(void);
++void mbReportRasterReuse(void);
++
+ void retro_init(void)
+ {
+    struct retro_log_callback log;
+@@ -464,6 +467,7 @@
+ 
+ void retro_deinit(void)
+ {
++   mbReportRasterReuse();
+    if (Settings.SPC7110)
+       Del7110Gfx();
+ 
+@@ -818,6 +822,7 @@
+ 
+ void retro_reset(void)
+ {
++   mbInvalidateRasterReuse();
+    CPU.Flags = 0;
+    S9xSoftReset();
+ }
+@@ -912,6 +917,7 @@
+    memcpy(&DMA, buffer, sizeof(DMA));
+    buffer += sizeof(DMA);
+    memcpy(Memory.VRAM, buffer, 0x10000);
++   mbInvalidateRasterReuse();
+    buffer += 0x10000;
+    memcpy(Memory.RAM, buffer, 0x20000);
+    buffer += 0x20000;
+--- a/source/gfx.c
++++ b/source/gfx.c
+@@ -1,3 +1,4 @@
++#include <stdio.h>
+ #include "../copyright"
+ 
+ #include "snes9x.h"
+@@ -2725,33 +2726,10 @@
+    }
+ }
+ 
+-void S9xUpdateScreen(void)
++static void draw_raster_lines(void)
+ {
+    int32_t x2 = 1;
+    uint32_t starty, endy, black;
+-
+-   GFX.S = GFX.Screen;
+-   GFX.r2131 = Memory.FillRAM [0x2131];
+-   GFX.r212c = Memory.FillRAM [0x212c];
+-   GFX.r212d = Memory.FillRAM [0x212d];
+-   GFX.r2130 = Memory.FillRAM [0x2130];
+-   GFX.Pseudo = Memory.FillRAM [0x2133] & 8;
+-
+-   if (IPPU.OBJChanged)
+-      S9xSetupOBJ();
+-
+-   if (PPU.RecomputeClipWindows)
+-   {
+-      ComputeClipWindows();
+-      PPU.RecomputeClipWindows = false;
+-   }
+-
+-   GFX.StartY = IPPU.PreviousLine;
+-   if ((GFX.EndY = IPPU.CurrentLine - 1) >= PPU.ScreenHeight)
+-      GFX.EndY = PPU.ScreenHeight - 1;
+-
+-   /* XXX: Check ForceBlank? Or anything else? */
+-   PPU.RangeTimeOver |= GFX.OBJLines[GFX.EndY].RTOFlags;
+ 
+    starty = GFX.StartY;
+    endy   = GFX.EndY;
+@@ -3237,6 +3215,188 @@
+ 
+    /* Double the height of the pixels just drawn */
+    FIX_INTERLACE(GFX.Screen, false, GFX.ZBuffer);
+-
++}
++
++struct mb_raster_inputs
++{
++   const uint8_t *screen, *main_depth, *sub_depth, *brightness;
++   uint32_t width, height, pitch, row_pixels, depth_pitch;
++   uint16_t obj_base, obj_select;
++   uint16_t bg_map[3], bg_tiles[3], bg_size[3];
++   uint8_t main, sub, math1, math2, rgb[3];
++   bool bg_priority;
++};
++
++static struct mb_raster_inputs mbEarlierRaster;
++static SOBJ mbEarlierObjects[128];
++static SGFX mbEarlierGFX;
++static ClipData mbEarlierClip[2];
++static uint16_t mbEarlierColours[256];
++static uint8_t mbEarlierVRAM[0x10000];
++static SLineData mbEarlierLines[240];
++static bool mbRasterValid;
++static unsigned mbRasterFrames, mbComparableFrames, mbReusedRows;
++
++void mbInvalidateRasterReuse(void)
++{
++   mbRasterValid = false;
++}
++
++void mbReportRasterReuse(void)
++{
++   fprintf(stderr, "SNES_ROW_REUSE frames=%u comparable=%u reused_rows=%u\n",
++           mbRasterFrames, mbComparableFrames, mbReusedRows);
++   mbRasterFrames = mbComparableFrames = mbReusedRows = 0;
++   mbInvalidateRasterReuse();
++}
++
++static void draw_visible_raster(void)
++{
++   const uint32_t end = GFX.EndY;
++   uint32_t y;
++   const unsigned layers = GFX.r212c;
++   const bool sprites = (layers & 16) != 0;
++   bool unchanged[240], changed_sprites[128];
++   struct mb_raster_inputs current = {0};
++   unsigned reuse_count = 0;
++   unsigned layer;
++   if (PPU.BGMode != 1 || IPPU.Interlace || IPPU.DoubleWidthPixels || IPPU.DoubleHeightPixels ||
++       IPPU.HalfWidthPixels || IPPU.RenderedScreenWidth != 256 || PPU.ForcedBlanking ||
++       ANYTHING_ON_SUB || IPPU.Clip[0].Count[5] || GFX.Pseudo ||
++       GFX.StartY != 0 || end >= 232 || end + 1 != PPU.ScreenHeight ||
++       (PPU.Mosaic > 1 && (PPU.BGMosaic[0] || PPU.BGMosaic[1] || PPU.BGMosaic[2])))
++   {
++      mbInvalidateRasterReuse();
++      draw_raster_lines();
++      return;
++   }
++   ++mbRasterFrames;
++   current.screen = GFX.Screen;
++   current.main_depth = GFX.ZBuffer;
++   current.sub_depth = GFX.SubZBuffer;
++   current.brightness = IPPU.XB;
++   current.width = IPPU.RenderedScreenWidth;
++   current.height = PPU.ScreenHeight;
++   current.pitch = GFX.Pitch2;
++   current.row_pixels = GFX.PPL;
++   current.depth_pitch = GFX.ZPitch;
++   current.obj_base = PPU.OBJNameBase;
++   current.obj_select = PPU.OBJNameSelect;
++   current.main = GFX.r212c;
++   current.sub = GFX.r212d;
++   current.math1 = GFX.r2130;
++   current.math2 = GFX.r2131;
++   current.rgb[0] = PPU.FixedColourRed;
++   current.rgb[1] = PPU.FixedColourGreen;
++   current.rgb[2] = PPU.FixedColourBlue;
++   current.bg_priority = PPU.BG3Priority;
++   for (layer = 0; layer < 3; ++layer)
++   {
++      if (layers & (1U << layer))
++      {
++         current.bg_map[layer] = PPU.BG[layer].SCBase;
++         current.bg_tiles[layer] = PPU.BG[layer].NameBase;
++         current.bg_size[layer] = PPU.BG[layer].SCSize | (PPU.BG[layer].BGSize << 8);
++      }
++   }
++   if (mbRasterValid && !memcmp(&current, &mbEarlierRaster, sizeof(current)) &&
++       !memcmp(IPPU.Clip, mbEarlierClip, sizeof(mbEarlierClip)) &&
++       !memcmp(IPPU.ScreenColors, mbEarlierColours, sizeof(mbEarlierColours)) &&
++       !memcmp(Memory.VRAM, mbEarlierVRAM, sizeof(mbEarlierVRAM)))
++   {
++      unsigned s;
++      ++mbComparableFrames;
++      if (sprites)
++      {
++         for (s = 0; s < 128; ++s)
++            changed_sprites[s] = GFX.OBJWidths[s] != mbEarlierGFX.OBJWidths[s] ||
++                                 GFX.OBJVisibleTiles[s] != mbEarlierGFX.OBJVisibleTiles[s] ||
++                                 memcmp(&PPU.OBJ[s], &mbEarlierObjects[s], sizeof(PPU.OBJ[s]));
++      }
++      for (y = 0; y <= end; ++y)
++      {
++         bool same = true;
++         for (layer = 0; same && layer < 3; ++layer)
++            if (layers & (1U << layer))
++               same = !memcmp(&LineData[y].BG[layer], &mbEarlierLines[y].BG[layer], sizeof(LineData[y].BG[layer]));
++         if (same && sprites)
++         {
++            unsigned i;
++            same = !memcmp(&GFX.OBJLines[y], &mbEarlierGFX.OBJLines[y], sizeof(GFX.OBJLines[y]));
++            for (i = 0; same && i < 32; ++i)
++            {
++               const int obj = GFX.OBJLines[y].OBJ[i].Sprite;
++               if (obj < 0)
++                  break;
++               same = !changed_sprites[obj];
++            }
++         }
++         unchanged[y] = same;
++         reuse_count += same;
++      }
++   }
++   else
++      memcpy(mbEarlierVRAM, Memory.VRAM, sizeof(mbEarlierVRAM));
++
++   if (reuse_count < 32)
++      draw_raster_lines();
++   else
++   {
++      for (y = 0; y <= end;)
++      {
++         const uint32_t first = y;
++         const bool unchanged_band = unchanged[y];
++         do
++         {
++            ++y;
++         } while (y <= end && unchanged[y] == unchanged_band);
++         if (unchanged_band)
++            continue;
++         GFX.StartY = first;
++         GFX.EndY = y - 1;
++         draw_raster_lines();
++      }
++      GFX.StartY = 0;
++      GFX.EndY = end;
++      mbReusedRows += reuse_count;
++   }
++   mbEarlierRaster = current;
++   if (sprites)
++   {
++      mbEarlierGFX = GFX;
++      memcpy(mbEarlierObjects, PPU.OBJ, sizeof(mbEarlierObjects));
++   }
++   memcpy(mbEarlierClip, IPPU.Clip, sizeof(mbEarlierClip));
++   memcpy(mbEarlierColours, IPPU.ScreenColors, sizeof(mbEarlierColours));
++   memcpy(mbEarlierLines, LineData, sizeof(mbEarlierLines));
++   mbRasterValid = true;
++}
++
++void S9xUpdateScreen(void)
++{
++   GFX.S = GFX.Screen;
++   GFX.r2131 = Memory.FillRAM [0x2131];
++   GFX.r212c = Memory.FillRAM [0x212c];
++   GFX.r212d = Memory.FillRAM [0x212d];
++   GFX.r2130 = Memory.FillRAM [0x2130];
++   GFX.Pseudo = Memory.FillRAM [0x2133] & 8;
++
++   if (IPPU.OBJChanged)
++      S9xSetupOBJ();
++
++   if (PPU.RecomputeClipWindows)
++   {
++      ComputeClipWindows();
++      PPU.RecomputeClipWindows = false;
++   }
++
++   GFX.StartY = IPPU.PreviousLine;
++   if ((GFX.EndY = IPPU.CurrentLine - 1) >= PPU.ScreenHeight)
++      GFX.EndY = PPU.ScreenHeight - 1;
++
++   /* XXX: Check ForceBlank? Or anything else? */
++   PPU.RangeTimeOver |= GFX.OBJLines[GFX.EndY].RTOFlags;
++
++   draw_visible_raster();
+    IPPU.PreviousLine = IPPU.CurrentLine;
+ }

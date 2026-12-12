@@ -1,0 +1,140 @@
+--- a/magicbox_async_display.h
++++ b/magicbox_async_display.h
+@@ -4,7 +4,10 @@
+ #include "magicbox_direct_display.h"
+ #include "magicbox_schedule.h"
+ #endif
++#include "core-video.h"
+ #include <algorithm>
++#include <array>
++#include <cstdio>
+ #include <chrono>
+ #include <vector>
+ #include <string>
+@@ -23,6 +26,8 @@
+  struct Slot{int state=0;unsigned w=0,h=0,format=0;uint32_t sequence=0;bool indexed=false;std::vector<uint8_t> pixels;uint32_t palette[256]{};
+ #ifdef MB_ASYNC_RGB565_TRANSFER
+   bool owned=false;
++  size_t pitch=0, prefix=0;
++  MagicBoxFrameFence fence{};
+   std::vector<uint16_t> rgb565;
+ #endif
+  };
+@@ -36,6 +41,8 @@
+ #endif
+  const std::chrono::nanoseconds period;
+  const unsigned capacity,prefill;
++ const bool matchAckDeadline;
++ unsigned deadlineAdvances=0;
+ #ifdef MB_ASYNC_RGB565_TRANSFER
+  static constexpr unsigned DeepPrefill=8, DeepPacedCapacity=10;
+  static constexpr unsigned RefillPrefill=12, RefillPacedCapacity=14;
+@@ -61,6 +68,8 @@
+ #ifdef MB_ASYNC_PACED_QUEUE
+   Clock::time_point due{};
+   unsigned seenEpoch=0;
++  std::array<Clock::time_point,50> ackHistory{};
++  unsigned nextAck=0, ackCount=0;
+ #endif
+   while(true){
+    unsigned selected;
+@@ -80,22 +89,43 @@
+     slots[selected].state=3;
+ #ifdef MB_ASYNC_PACED_QUEUE
+     flush=draining||closing;
+-    if(seenEpoch!=epoch){seenEpoch=epoch;due={};}
++    if(seenEpoch!=epoch){seenEpoch=epoch;due={};nextAck=ackCount=0;}
+     if(!flush)warming=false;
+ #endif
+    }
+ #ifdef MB_ASYNC_PACED_QUEUE
+    if(period.count()&&!flush&&due.time_since_epoch().count()){
+-    const auto earliest=due-std::chrono::milliseconds(3);
++    auto earliest=due-std::chrono::milliseconds(3);
++    if(matchAckDeadline&&ackCount==ackHistory.size()){
++     const auto deadline=ackHistory[nextAck]+std::chrono::milliseconds(962);
++     if(deadline<earliest){earliest=deadline;++deadlineAdvances;}
++    }
+     if(Clock::now()<earliest)std::this_thread::sleep_until(earliest);
+    }
+ #endif
+    auto &s=slots[selected];
+    const void *pixels=s.pixels.data();
+-#ifdef MB_ASYNC_RGB565_TRANSFER
+-   if(s.owned)pixels=s.rgb565.data();
+-#endif
+-   try{display.frame(pixels,s.w,s.h,s.w*(s.indexed?1:s.format==1?4:2),s.format,s.indexed?s.palette:nullptr,s.sequence);}
++   size_t pitch=s.w*(s.indexed?1:s.format==1?4:2);
++#ifdef MB_ASYNC_RGB565_TRANSFER
++   if(s.owned){
++    pixels=reinterpret_cast<const uint8_t*>(s.rgb565.data())+s.prefix;
++    pitch=s.pitch;
++   }
++#endif
++   try{
++#ifdef MB_ASYNC_RGB565_TRANSFER
++    if(s.owned&&s.fence.wait)s.fence.wait(s.fence.ticket);
++#endif
++    display.frame(pixels,s.w,s.h,pitch,s.format,s.indexed?s.palette:nullptr,s.sequence);
++#ifdef MB_ASYNC_PACED_QUEUE
++    if(matchAckDeadline&&!flush){
++     const auto ack=std::chrono::nanoseconds(display.acknowledgedAt(s.sequence));
++     ackHistory[nextAck]=Clock::time_point(std::chrono::duration_cast<Clock::duration>(ack));
++     nextAck=(nextAck+1)%ackHistory.size();
++     ackCount=std::min(ackCount+1,unsigned(ackHistory.size()));
++    }
++#endif
++   }
+    catch(const std::exception &e){
+     {std::lock_guard<std::mutex> lock(mutex);error=e.what();closing=true;}
+     changed.notify_all();return;
+@@ -117,7 +147,7 @@
+ #ifdef MB_ASYNC_RGB565_TRANSFER
+   ,Reserve reserve=Reserve::Standard
+ #endif
+-  )
++  ,bool guard=false)
+ #ifdef MB_ASYNC_SCANLINE_PACING
+   :period(fps>0&&display.scanlines()?static_cast<int64_t>(1000000000.0/fps):0),
+ #else
+@@ -130,11 +160,15 @@
+ #else
+    capacity(period.count()?DefaultPacedCapacity:3),prefill(DefaultPrefill),
+ #endif
+-   worker([this]{loop();}){}
++   matchAckDeadline(guard),worker([this]{loop();}){}
+ #else
+  MBAsyncDisplay():worker([this]{loop();}){}
+ #endif
+- ~MBAsyncDisplay(){{std::lock_guard<std::mutex> lock(mutex);closing=true;}changed.notify_all();worker.join();}
++ ~MBAsyncDisplay(){{std::lock_guard<std::mutex> lock(mutex);closing=true;}changed.notify_all();worker.join();
++#ifdef MB_ASYNC_PACED_QUEUE
++   if(matchAckDeadline)fprintf(stderr,"SNES_RASTER_PACING_ADVANCES %u\n",deadlineAdvances);
++#endif
++ }
+  bool frame(const void *data,unsigned w,unsigned h,size_t pitch,unsigned format,const uint32_t *palette,uint32_t sequence){
+   if(!data||!w||!h||w>512||h>512)throw std::runtime_error("Invalid async frame");
+   unsigned selected;
+@@ -164,8 +198,12 @@
+   {std::lock_guard<std::mutex> lock(mutex);s.state=2;}changed.notify_all();return true;
+  }
+ #ifdef MB_ASYNC_RGB565_TRANSFER
+- bool takeRGB565(std::vector<uint16_t> &pixels,unsigned w,unsigned h,uint32_t sequence){
+-  if(!w||!h||w>512||h>512||pixels.size()!=size_t(w)*h)throw std::runtime_error("Invalid owned RGB565 frame");
++ bool takeRGB565(std::vector<uint16_t> &pixels,unsigned w,unsigned h,uint32_t sequence,
++                 size_t pitch=0,size_t prefix=0,MagicBoxFrameFence fence={}){
++  const size_t available=pixels.size()*sizeof(uint16_t);
++  if(!pitch)pitch=w*sizeof(uint16_t);
++  if(!w||!h||w>512||h>512||prefix>available||pitch<w*sizeof(uint16_t)||
++     pitch>(available-prefix)/h)throw std::runtime_error("Invalid owned RGB565 frame");
+   {
+    std::unique_lock<std::mutex> lock(mutex);
+    changed.wait(lock,[&]{return closing||!error.empty()||slots[writeIndex].state==0;});
+@@ -173,6 +211,7 @@
+    if(closing)return false;
+    auto &slot=slots[writeIndex];
+    slot.rgb565.swap(pixels);
++   slot.pitch=pitch;slot.prefix=prefix;slot.fence=fence;
+    slot.w=w;slot.h=h;slot.format=2;slot.sequence=sequence;slot.indexed=false;slot.owned=true;
+    slot.state=2;writeIndex=(writeIndex+1)%capacity;++queued;
+   }

@@ -1,0 +1,20 @@
+--- a/frontend.cpp
++++ b/frontend.cpp
+@@ -691,6 +691,17 @@
+         const auto palProfile = snesProfile(content, cartridge, true, cartridgeIdentity);
+         const bool normalSnes = requestedCore.filename() == "snes_libretro.so" &&
+                                 normalCore == requestedCore.string();
++
++        if (ntscProfile != SnesProfile::NtscStaticF1Roc &&
++            ntscProfile != SnesProfile::NtscStaticMadden96Field &&
++            ntscProfile != SnesProfile::NtscRasterPeace) {
++            const char *baseName = "magicbox-game-snes-base";
++            const auto installed = requestedCore.parent_path() / baseName;
++            execv(installed.c_str(), argv);
++            const auto live = content.parent_path().parent_path().parent_path() / ".snes-runtime" / baseName;
++            execv(live.c_str(), argv);
++            throw std::runtime_error("SNES çalıştırıcısı bulunamadı.");
++        }
+         const bool startupProfile = ntscProfile == SnesProfile::NtscStaticStartup;
+         const bool timedSpcProfile = ntscProfile == SnesProfile::NtscStaticSpc;
+         const bool arcadeSpcProfile = ntscProfile == SnesProfile::NtscStaticSpcArcade;

@@ -1,0 +1,30 @@
+Subject: [PATCH] Bind arcade action numbers to Magic Box controller positions
+
+Upstream-Status: Inappropriate [Magic Box button policy]
+
+--- a/src/burner/libretro/libretro.cpp
++++ b/src/burner/libretro/libretro.cpp
+@@ -7,6 +7,7 @@
+ #include "input/inp_keys.h"
+ #include "state.h"
+ #include "descriptors.h"
++#include "../../../arcade-buttons.h"
+ #include <string.h>
+ #include <stdio.h>
+ 
+@@ -1228,6 +1229,15 @@
+    {
+       BurnDrvGetInputInfo(&bii, i);
+ 
++      const unsigned action = MagicBoxArcade::actionNumber(bii.szInfo);
++      if (pgi->nInput == GIT_SWITCH && pgi->nType == BIT_DIGITAL && action)
++      {
++         const unsigned code = pgi->Input.Switch.nCode;
++         keybinds[code][0] = MagicBoxArcade::ActionButtons[action - 1];
++         keybinds[code][1] = bii.szInfo[1] - '1';
++         continue;
++      }
++
+       bool value_found = false;
+ 
+       for(int j = 0; j < counter; j++)

@@ -1,0 +1,20 @@
+--- a/core-video.h
++++ b/core-video.h
+@@ -4,6 +4,17 @@
+ #include <stdint.h>
+ #include <stddef.h>
+ #define MAGICBOX_ENVIRONMENT_INDEXED_VIDEO 0x4d420100U
++#define MAGICBOX_ENVIRONMENT_SOFTWARE_FRAME 0x4d420101U
++typedef struct {
++    size_t bytes;
++    size_t prefix;
++    void *pixels;
++} MagicBoxSoftwareFrame;
++#define MAGICBOX_ENVIRONMENT_FRAME_FENCE 0x4d420102U
++typedef struct {
++    void (*wait)(uint32_t);
++    uint32_t ticket;
++} MagicBoxFrameFence;
+ typedef void (*MagicBoxIndexedVideo)(const void *pixels,unsigned width,unsigned height,
+                                     size_t pitch,const uint32_t *argb,unsigned colors);
+ #endif

@@ -1,0 +1,66 @@
+--- a/source/cpuops.c
++++ b/source/cpuops.c
+@@ -4367,6 +4367,20 @@
+    } while (++steps < 8 && CPU.PC == start && mbDraculaCanContinue());
+ }
+ 
++unsigned mbStadiumPollingPairs;
++
++static INLINE void mbStadiumWait(uint8_t *start)
++{
++   unsigned pairs = 0;
++   do
++   {
++      MB_DRACULA_OP(OpA5M1);
++      if (!mbDraculaCanContinue()) return;
++      MB_DRACULA_OP(OpF0);
++      ++mbStadiumPollingPairs;
++   } while (++pairs < 8 && CPU.PC == start && mbDraculaCanContinue());
++}
++
+ #undef MB_DRACULA_OP
+ 
+ #include "cpuexec.c"
+--- a/source/cpuexec.c
++++ b/source/cpuexec.c
+@@ -324,6 +324,13 @@
+       {0xe25, {0xcd, 0x40, 0x21, 0xd0, 0xfb}, PollCompareNotEqual},
+       {0xb03, {0xcd, 0x40, 0x21, 0xd0, 0xfb}, PollCompareNotEqual},
+    };
++   static const uint8_t stadiumRam[] = {0xa5,0xa8,0xf0,0xfc,0x20,0x4f,0x81};
++   static const uint8_t stadiumSpc[] = {0xcd,0x40,0x21,0xd0,0xfb,0xc2,0x20};
++   uint8_t *const stadiumWait = Memory.ROM + 0x7d;
++   uint8_t *const stadiumSound = Memory.ROM + 0xa01f8;
++   const bool stadium = !Settings.PAL && Memory.CalculatedSize == 0x100000 &&
++      !memcmp(Memory.ROMName, "DYNAMIC STADIUM", 15) && !memcmp(stadiumWait, stadiumRam, sizeof(stadiumRam)) &&
++      !memcmp(stadiumSound, stadiumSpc, sizeof(stadiumSpc));
+    struct { uint8_t *start; enum MBPollingOperation op; } active[3];
+    unsigned active_count = 0;
+    unsigned index;
+@@ -387,6 +394,10 @@
+ 
+          if (dracula && ICPU.S9xOpcodes == S9xOpcodesM0X0 && CPU.PC == idle)
+             mbDraculaIdle();
++         else if (stadium && CheckMemory() && CPU.PC == stadiumWait)
++            mbStadiumWait(stadiumWait);
++         else if (stadium && CheckMemory() && CPU.PC == stadiumSound)
++            mbPollCompareNotEqual(stadiumSound);
+          else if (dracula && ICPU.S9xOpcodes == S9xOpcodesM0X0 && CPU.PC == countdown)
+             mbDraculaCountdown(countdown);
+          else
+--- a/libretro.c
++++ b/libretro.c
+@@ -473,10 +473,13 @@
+ extern unsigned mbDraculaDispatches;
+ extern unsigned mbArcadePollDispatches;
+ 
++extern unsigned mbStadiumPollingPairs;
++
+ void retro_deinit(void)
+ {
+    fprintf(stderr, "SNES_DRACULA_DISPATCHES %u\n", mbDraculaDispatches);
+    fprintf(stderr, "SNES_ARCADE_POLL_DISPATCHES %u\n", mbArcadePollDispatches);
++   fprintf(stderr, "SNES_STADIUM_RAM_POLLS %u\n", mbStadiumPollingPairs);
+    mbFinishRaster();
+    mbReportFixedPalette();
+    if (Settings.SPC7110)

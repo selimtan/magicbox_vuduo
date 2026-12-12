@@ -1,0 +1,940 @@
+--- a/src/burn/drv/capcom/cps.h
++++ b/src/burn/drv/capcom/cps.h
+@@ -192,12 +192,17 @@
+ typedef void (*CpsRunFrameEndCallback)();
+ extern CpsRunFrameEndCallback CpsRunFrameEndCallbackFunction;
+ 
+-static INLINE UINT8* CpsFindGfxRam(INT32 nAddr,INT32 nLen)
++static INLINE UINT8* CpsFindGfxRamIn(UINT8 *ram,INT32 nAddr,INT32 nLen)
+ {
+   nAddr&=0xffffff; // 24-bit bus
+   if (nAddr>=0x900000 && nAddr+nLen<=0x930000)
+-     return CpsRam90+nAddr-0x900000;
++     return ram+nAddr-0x900000;
+   return NULL;
++}
++
++static INLINE UINT8* CpsFindGfxRam(INT32 nAddr,INT32 nLen)
++{
++  return CpsFindGfxRamIn(CpsRam90,nAddr,nLen);
+ }
+ 
+ static INLINE void GetPalette(INT32 nStart, INT32 nCount)
+@@ -312,11 +317,14 @@
+ extern short* CpstRowShift;
+ extern UINT32 CpstPmsk; // Pixel mask
+ 
++extern UINT32 *MBDrawPalette;
++void MBPaintCpsSnapshot(UINT8 *videoRam,UINT32 *colors);
++
+ static INLINE void CpstSetPal(INT32 nPal)
+ {
+ 	nPal <<= 4;
+ 	nPal &= 0x7F0;
+-	CpstPal= CpsPal + nPal;
++	CpstPal= MBDrawPalette + nPal;
+ }
+ 
+ // ctv.cpp
+--- /dev/null
++++ b/src/burn/drv/capcom/cps2-1944-opaque-sprites.h
+@@ -0,0 +1,401 @@
++/* 1944 sprite paths for fully transparent tiles and opaque RGB565 blocks. */
++#ifndef MAGICBOX_CPS2_1944_OPAQUE_SPRITES_H
++#define MAGICBOX_CPS2_1944_OPAQUE_SPRITES_H
++
++#include <stdint.h>
++
++enum { MB1944_WIDTH = 384, MB1944_HEIGHT = 224, MB1944_BLOCK = 16 };
++enum { MB1944_UNKNOWN, MB1944_EMPTY, MB1944_OPAQUE, MB1944_MIXED };
++
++static UINT16 mb1944Depth[MB1944_HEIGHT / MB1944_BLOCK][MB1944_WIDTH / MB1944_BLOCK];
++static UINT8 *mb1944Coverage;
++static unsigned mb1944EmptyCount, mb1944OpaqueCount;
++
++#ifdef MB1944_PACKED_OPAQUE
++struct MB1944PalettePairs {
++   UINT16 pens[16];
++   UINT32 colors[256];
++   int ready;
++#ifdef MB1944_COVER_CACHE
++   UINT32 revision;
++#endif
++};
++
++static struct MB1944PalettePairs mb1944Palettes[32];
++static UINT32 mb1944PalettesChecked;
++static UINT8 mb1944PendingDepth[MB1944_HEIGHT / MB1944_BLOCK][MB1944_WIDTH / MB1944_BLOCK];
++static unsigned mb1944DeferredCount, mb1944MaterializedCount;
++
++#ifdef MB1944_COVER_CACHE
++enum { MB1944_CACHE_SETS = 512, MB1944_ROW_BYTES = MB1944_BLOCK * sizeof(UINT16) };
++
++struct MB1944CacheTile {
++   UINT32 key;
++   UINT32 revision;
++   UINT32 pixels[MB1944_BLOCK][MB1944_ROW_BYTES / sizeof(UINT32)];
++};
++
++struct MB1944CacheSet {
++   struct MB1944CacheTile ways[2];
++   unsigned next;
++};
++
++static struct MB1944CacheSet *mb1944ColorCache;
++static int mb1944CacheFrame;
++static unsigned mb1944CacheHits, mb1944CacheMisses;
++
++static struct MB1944CacheTile *mb1944FindColorTile(UINT32 offset, unsigned bank, unsigned flip, int *hit)
++{
++   // Source tiles are 128-byte aligned. Include both rendered orientations.
++   const UINT32 key = offset | (bank << 2) | (flip & 3);
++   const unsigned hash = (offset >> 7) ^ (offset >> 16) ^ (bank * 17) ^ (flip * 29);
++   struct MB1944CacheSet *set = &mb1944ColorCache[hash & (MB1944_CACHE_SETS - 1)];
++   const UINT32 revision = mb1944Palettes[bank].revision;
++   unsigned way = set->next;
++   *hit = 0;
++   for (unsigned slot = 0; slot < 2; ++slot) {
++      if (set->ways[slot].revision == revision && set->ways[slot].key == key) {
++         way = slot;
++         *hit = 1;
++         break;
++      }
++   }
++   set->next = way ^ 1;
++   struct MB1944CacheTile *tile = &set->ways[way];
++   if (!*hit) {
++      tile->key = key;
++      tile->revision = revision;
++      ++mb1944CacheMisses;
++   } else {
++      ++mb1944CacheHits;
++   }
++   return tile;
++}
++
++static void mb1944CopyColorTile(UINT8 *screen, int pitch, const struct MB1944CacheTile *tile)
++{
++   for (unsigned row = 0; row < MB1944_BLOCK; ++row) {
++      UINT8 *surface = screen + row * pitch;
++#ifdef MB1944_ALIGNED_COVER_CACHE
++      // The cache caller verifies the base and stride before entering it.
++      surface = (UINT8 *)__builtin_assume_aligned(surface, sizeof(UINT32));
++#endif
++      memcpy(surface, tile->pixels[row], MB1944_ROW_BYTES);
++   }
++}
++#endif
++
++static const UINT32 *mb1944Colors(void)
++{
++   /* Cps2ObjDraw selects one of 32 sprite palette banks. */
++   const unsigned bank = (unsigned)(CpstPal - MBDrawPalette) >> 4;
++   struct MB1944PalettePairs *entry = &mb1944Palettes[bank];
++   const UINT32 bankBit = 1U << bank;
++   if (!(mb1944PalettesChecked & bankBit)) {
++      UINT16 pens[16];
++      for (unsigned pen = 0; pen < 16; ++pen)
++         pens[pen] = (UINT16)CpstPal[pen];
++      if (!entry->ready || memcmp(entry->pens,pens,sizeof(pens))) {
++         memcpy(entry->pens,pens,sizeof(pens));
++#ifdef MB1944_COVER_CACHE
++         if (!++entry->revision) {
++            if (mb1944ColorCache)
++               memset(mb1944ColorCache,0,MB1944_CACHE_SETS * sizeof(*mb1944ColorCache));
++            entry->revision = 1;
++         }
++#endif
++         for (unsigned high = 0; high < 16; ++high) {
++            for (unsigned low = 0; low < 16; ++low) {
++               const UINT16 pair[2] = { pens[high], pens[low] };
++               memcpy(&entry->colors[high * 16 + low],pair,sizeof(pair));
++            }
++         }
++         entry->ready = 1;
++      }
++      mb1944PalettesChecked |= bankBit;
++   }
++   return entry->colors;
++}
++
++static void mb1944MaterializeDepth(unsigned x, unsigned y)
++{
++   if (!mb1944PendingDepth[y][x])
++      return;
++   UINT16 blockRow[MB1944_BLOCK];
++   const UINT16 value = mb1944Depth[y][x];
++   for (unsigned column = 0; column < MB1944_BLOCK; ++column)
++      blockRow[column] = value;
++   UINT16 *depth = ZBuf + y * MB1944_BLOCK * MB1944_WIDTH + x * MB1944_BLOCK;
++   for (unsigned row = 0; row < MB1944_BLOCK; ++row) {
++      memcpy(depth,blockRow,sizeof(blockRow));
++      if (row + 1 < MB1944_BLOCK)
++         depth += MB1944_WIDTH;
++   }
++   mb1944PendingDepth[y][x] = 0;
++   ++mb1944MaterializedCount;
++}
++#endif
++
++static unsigned mb1944TileCoverage(UINT32 offset)
++{
++   if (offset >= nCpsGfxLen || nCpsGfxLen - offset < 128)
++      return MB1944_MIXED;
++   UINT8 *kind = mb1944Coverage + (offset >> 7);
++   if (*kind != MB1944_UNKNOWN)
++      return *kind;
++
++   unsigned anyPixel = 0;
++   unsigned anyTransparency = 0;
++   for (unsigned index = 0; index < 32; ++index) {
++      UINT32 packed;
++      memcpy(&packed,CpsGfx + offset + index * 4,sizeof(packed));
++      anyPixel |= packed;
++      anyTransparency |= (packed - 0x11111111U) & ~packed & 0x88888888U;
++   }
++   *kind = !anyPixel ? MB1944_EMPTY : anyTransparency ? MB1944_MIXED : MB1944_OPAQUE;
++   return *kind;
++}
++
++#ifdef MB1944_PACKED_OPAQUE
++static inline void mb1944PaintWord(UINT8 *output, UINT32 packed, const UINT32 *colors, int reversed)
++{
++   for (unsigned index = 0; index < 4; ++index) {
++      const unsigned shift = reversed ? index * 8 : 24 - index * 8;
++      const unsigned sample = (packed >> shift) & 255;
++      UINT32 pair = colors[sample];
++      if (reversed)
++         pair = (pair << 16) | (pair >> 16);
++      memcpy(output + index * 4,&pair,sizeof(pair));
++   }
++}
++
++#ifdef MB1944_ALIGNED_OPAQUE_PAIRS
++static void mb1944PaintAlignedPairs(const UINT8 *data, int step, UINT8 *output,
++                                   int pitch, const UINT32 *colors, int reversed)
++{
++   for (unsigned row = 0; row < MB1944_BLOCK; ++row) {
++      const UINT8 *source = (const UINT8 *)__builtin_assume_aligned(data, sizeof(UINT32));
++      UINT8 *target = (UINT8 *)__builtin_assume_aligned(output, sizeof(UINT32));
++      UINT32 left, right;
++      memcpy(&left, source, sizeof(left));
++      memcpy(&right, source + sizeof(left), sizeof(right));
++      if (reversed) {
++         mb1944PaintWord(target, right, colors, 1);
++         mb1944PaintWord(target + 16, left, colors, 1);
++      } else {
++         mb1944PaintWord(target, left, colors, 0);
++         mb1944PaintWord(target + 16, right, colors, 0);
++      }
++      if (row + 1 < MB1944_BLOCK) {
++         data += step;
++         output += pitch;
++      }
++   }
++}
++#endif
++#else
++static inline void mb1944PaintWord(UINT16 *output, UINT32 packed, int reversed)
++{
++   for (unsigned index = 0; index < 8; ++index) {
++      const unsigned shift = reversed ? index * 4 : 28 - index * 4;
++      output[index] = (UINT16)CpstPal[(packed >> shift) & 15];
++   }
++}
++#endif
++
++#ifdef MB1944_PACKED_OPAQUE
++static void mb1944PaintOpaque(UINT32 offset, int writeDepth)
++#else
++static void mb1944PaintOpaque(UINT32 offset)
++#endif
++{
++   const int yStep = (nCpstFlip & 2) ? -8 : 8;
++   const UINT8 *data = CpsGfx + offset + (yStep < 0 ? 120 : 0);
++   UINT8 *output = pBurnDraw + nCpstY * nBurnPitch + nCpstX * 2;
++   int pitch = nBurnPitch;
++   UINT16 *depth = ZBuf + nCpstY * MB1944_WIDTH + nCpstX;
++   UINT16 rowDepth[16];
++#ifdef MB1944_PACKED_OPAQUE
++   const UINT32 *colors = mb1944Colors();
++#ifdef MB1944_ALIGNED_OPAQUE_PAIRS
++   if (!writeDepth && !(((uintptr_t)data | (uintptr_t)output | (unsigned)pitch) & (sizeof(UINT32) - 1))) {
++      mb1944PaintAlignedPairs(data, yStep, output, pitch, colors, nCpstFlip & 1);
++      return;
++   }
++#endif
++#ifdef MB1944_COVER_CACHE
++   UINT8 *const screen = output;
++   struct MB1944CacheTile *cached = NULL;
++   int canCache = !writeDepth && mb1944CacheFrame && mb1944ColorCache;
++#ifdef MB1944_ALIGNED_COVER_CACHE
++   canCache = canCache && !(((uintptr_t)screen | (unsigned)nBurnPitch) & (sizeof(UINT32) - 1));
++#endif
++   if (canCache) {
++      int hit;
++      const unsigned bank = (unsigned)(CpstPal - MBDrawPalette) >> 4;
++      cached = mb1944FindColorTile(offset,bank,nCpstFlip,&hit);
++      if (hit) {
++         mb1944CopyColorTile(screen,nBurnPitch,cached);
++         return;
++      }
++      output = (UINT8 *)cached->pixels;
++      pitch = MB1944_ROW_BYTES;
++   }
++#endif
++   if (writeDepth) {
++      for (unsigned column = 0; column < 16; ++column)
++         rowDepth[column] = ZValue;
++   }
++#else
++   for (unsigned column = 0; column < 16; ++column)
++      rowDepth[column] = ZValue;
++#endif
++
++   for (unsigned row = 0; row < 16; ++row) {
++      UINT32 left, right;
++      memcpy(&left,data,sizeof(left));
++      memcpy(&right,data + 4,sizeof(right));
++#ifdef MB1944_PACKED_OPAQUE
++      if (nCpstFlip & 1) {
++         mb1944PaintWord(output,right,colors,1);
++         mb1944PaintWord(output + 16,left,colors,1);
++      } else {
++         mb1944PaintWord(output,left,colors,0);
++         mb1944PaintWord(output + 16,right,colors,0);
++      }
++      if (writeDepth)
++         memcpy(depth,rowDepth,sizeof(rowDepth));
++#else
++      if (nCpstFlip & 1) {
++         mb1944PaintWord((UINT16 *)output,right,1);
++         mb1944PaintWord((UINT16 *)output + 8,left,1);
++      } else {
++         mb1944PaintWord((UINT16 *)output,left,0);
++         mb1944PaintWord((UINT16 *)output + 8,right,0);
++      }
++      memcpy(depth,rowDepth,sizeof(rowDepth));
++#endif
++      if (row < 15) {
++         data += yStep;
++         output += pitch;
++         depth += MB1944_WIDTH;
++      }
++   }
++#ifdef MB1944_COVER_CACHE
++   if (cached)
++      mb1944CopyColorTile(screen,nBurnPitch,cached);
++#endif
++}
++
++#ifdef MB1944_SPARSE_MASKED_SPRITES
++static void mb1944SparseWord(UINT8 *output, UINT16 *depth, UINT32 pixels, int flip, int wins)
++{
++   while (pixels) {
++      const unsigned source = (unsigned)__builtin_clz(pixels) >> 2;
++      const unsigned shift = (7 - source) * 4;
++      const unsigned pen = (pixels >> shift) & 15;
++      const unsigned x = flip ? 7 - source : source;
++      if (wins || depth[x] < ZValue) {
++         const UINT16 color = (UINT16)CpstPal[pen];
++         memcpy(output + 2 * x,&color,sizeof(color));
++         depth[x] = ZValue;
++      }
++      pixels &= ~(15U << shift);
++   }
++}
++
++static void mb1944DrawSparseSprite(UINT32 offset, int wins)
++{
++   const int flip = nCpstFlip & 1;
++   const int rowStep = (nCpstFlip & 2) ? -8 : 8;
++   const UINT8 *input = CpsGfx + offset + (rowStep < 0 ? 120 : 0);
++   UINT8 *output = pBurnDraw + nCpstY * nBurnPitch + 2 * nCpstX;
++   UINT16 *depth = ZBuf + nCpstY * MB1944_WIDTH + nCpstX;
++   for (unsigned y = 0; y < MB1944_BLOCK; ++y) {
++      UINT32 left, right;
++      memcpy(&left,input,sizeof(left));
++      memcpy(&right,input + 4,sizeof(right));
++      mb1944SparseWord(output,depth,flip ? right : left,flip,wins);
++      mb1944SparseWord(output + 16,depth + 8,flip ? left : right,flip,wins);
++      if (y + 1 < MB1944_BLOCK) {
++         input += rowStep;
++         output += nBurnPitch;
++         depth += MB1944_WIDTH;
++      }
++   }
++}
++#endif
++
++/* Every legacy write in these blocks is at most the recorded upper bound.
++   Mixed and clipped tiles update the same conservative bound before fallback. */
++static int mb1944DrawMaskedTile(void)
++{
++   const UINT32 offset = nCpstTile & nCpsGfxMask;
++   const unsigned kind = mb1944TileCoverage(offset);
++   if (kind == MB1944_EMPTY) {
++      ++mb1944EmptyCount;
++      return 1;
++   }
++
++   const int left = (nCpstX < 0 ? 0 : nCpstX) / MB1944_BLOCK;
++   const int top = (nCpstY < 0 ? 0 : nCpstY) / MB1944_BLOCK;
++   const int right = nCpstX + 15 < MB1944_WIDTH ? (nCpstX + 15) / MB1944_BLOCK
++                                               : MB1944_WIDTH / MB1944_BLOCK - 1;
++   const int bottom = nCpstY + 15 < MB1944_HEIGHT ? (nCpstY + 15) / MB1944_BLOCK
++                                                   : MB1944_HEIGHT / MB1944_BLOCK - 1;
++#ifdef MB1944_PACKED_OPAQUE
++   const int opaqueInterior = kind == MB1944_OPAQUE && !(nCpstType & CTT_CARE) && nBurnBpp == 2;
++   if (opaqueInterior &&
++       (unsigned)nCpstX <= MB1944_WIDTH - MB1944_BLOCK &&
++       (unsigned)nCpstY <= MB1944_HEIGHT - MB1944_BLOCK &&
++       !((nCpstX | nCpstY) & (MB1944_BLOCK - 1))) {
++      const unsigned blockX = (unsigned)nCpstX / MB1944_BLOCK;
++      const unsigned blockY = (unsigned)nCpstY / MB1944_BLOCK;
++      if (mb1944Depth[blockY][blockX] < ZValue) {
++         /* A fully covered aligned block has one exact depth. Store it once
++            and expand it before reading the individual depths. */
++         mb1944Depth[blockY][blockX] = ZValue;
++         mb1944PendingDepth[blockY][blockX] = 1;
++         mb1944PaintOpaque(offset,0);
++         ++mb1944DeferredCount;
++         ++mb1944OpaqueCount;
++         return 1;
++      }
++   }
++#endif
++   int wins = 1;
++   for (int y = top; y <= bottom; ++y) {
++      for (int x = left; x <= right; ++x) {
++#ifdef MB1944_PACKED_OPAQUE
++         mb1944MaterializeDepth(x,y);
++#endif
++         UINT16 *upper = &mb1944Depth[y][x];
++         if (*upper >= ZValue)
++            wins = 0;
++         else
++            *upper = ZValue;
++      }
++   }
++#ifdef MB1944_PACKED_OPAQUE
++   if (wins && opaqueInterior) {
++      mb1944PaintOpaque(offset,1);
++#else
++   if (wins && kind == MB1944_OPAQUE && !(nCpstType & CTT_CARE) && nBurnBpp == 2) {
++      mb1944PaintOpaque(offset);
++#endif
++      ++mb1944OpaqueCount;
++      return 1;
++   }
++#ifdef MB1944_SPARSE_MASKED_SPRITES
++   if (kind == MB1944_MIXED && nBurnBpp == 2 && !(nCpstType & CTT_CARE) &&
++       offset < nCpsGfxLen && nCpsGfxLen - offset >= 128 &&
++       (unsigned)nCpstX <= MB1944_WIDTH - MB1944_BLOCK &&
++       (unsigned)nCpstY <= MB1944_HEIGHT - MB1944_BLOCK) {
++      mb1944DrawSparseSprite(offset,wins);
++      return 1;
++   }
++#endif
++   return 0;
++}
++
++#endif
+--- a/src/burn/drv/capcom/cps2-scroll3-tiles.h
++++ b/src/burn/drv/capcom/cps2-scroll3-tiles.h
+@@ -32,7 +32,7 @@
+ 
+ static int scroll3Begin(void)
+ {
+-    if (!scroll3TileReuse || !CpsGfx || !CpsPal || !pBurnDraw || nBurnBpp != 2 || nBurnPitch != 768 ||
++    if (!scroll3TileReuse || !CpsGfx || !MBDrawPalette || !pBurnDraw || nBurnBpp != 2 || nBurnPitch != 768 ||
+         nStartline != 0 || nEndline != 224)
+         return 0;
+ 
+@@ -48,7 +48,7 @@
+         scroll3Length = nCpsGfxLen;
+     }
+     for (unsigned bank = 0; bank < 32; ++bank) {
+-        const uint32_t *palette = CpsPal + 0x600 + bank * 16;
++        const uint32_t *palette = MBDrawPalette + 0x600 + bank * 16;
+         if (!scroll3Revision[bank] || memcmp(scroll3Palette[bank] + 1, palette + 1, 15 * sizeof(uint32_t))) {
+             memcpy(scroll3Palette[bank], palette, sizeof(scroll3Palette[bank]));
+             if (++scroll3Revision[bank] == 0) {
+--- a/src/burn/drv/capcom/cps_draw.c
++++ b/src/burn/drv/capcom/cps_draw.c
+@@ -1,4 +1,8 @@
+ #include "cps.h"
++
++// Only the renderer reads the snapshot. Live palette writes still use CpsPal.
++UINT32 *MBDrawPalette;
++static UINT8 *mbDrawRam;
+ #include <retro_inline.h>
+ // CPS - Draw
+ 
+@@ -121,7 +125,7 @@
+    nScrY += CpsLayer1YOffs;
+    nOff <<= 8;
+    nOff &= 0xffc000;
+-   Find = CpsFindGfxRam(nOff, 0x4000);
++   Find = CpsFindGfxRamIn(mbDrawRam,nOff, 0x4000);
+    if (Find == NULL)
+       return 1;
+    if(!MBRingDraw(1,Find,nScrX,nScrY))Cps2Scr1Draw(Find, nScrX, nScrY);
+@@ -153,7 +157,7 @@
+    nCpsrScrY &= 0x03FF;
+ 
+    nScr2Off &= 0xFFC000;
+-   CpsrBase = CpsFindGfxRam(nScr2Off, 0x4000);
++   CpsrBase = CpsFindGfxRamIn(mbDrawRam,nScr2Off, 0x4000);
+    if (CpsrBase == NULL) {
+       return 1;
+    }
+@@ -169,7 +173,7 @@
+       nTab <<= 8;
+       nTab &= 0xFFF800; // Vampire - Row scroll effect in VS screen background
+ 
+-      CpsrRows = (UINT16 *)CpsFindGfxRam(nTab, 0x0800);
++      CpsrRows = (UINT16 *)CpsFindGfxRamIn(mbDrawRam,nTab, 0x0800);
+ 
+       // Find start offset
+       nCpsrRowStart = nStart + 16;
+@@ -284,7 +288,7 @@
+ 
+    nOff <<= 8;
+    nOff &= 0xffc000;
+-   Find=CpsFindGfxRam(nOff, 0x4000);
++   Find=CpsFindGfxRamIn(mbDrawRam,nOff, 0x4000);
+ 
+    if (!Find)
+       return 1;
+@@ -313,7 +317,7 @@
+       if (nStarXPos < 384 && nStarYPos < 224)
+       {
+          nStarColour = ((nStarColour & 0xE0) >> 1) + ((GetCurrentFrame() >> 4) & 0x0F);
+-         PutPix(pBurnDraw + (nBurnPitch * nStarYPos) + (nBurnBpp * nStarXPos), CpsPal[0x0800 + (nLayer << 9) + nStarColour]);
++         PutPix(pBurnDraw + (nBurnPitch * nStarYPos) + (nBurnBpp * nStarXPos), MBDrawPalette[0x0800 + (nLayer << 9) + nStarColour]);
+       }
+    }
+ 
+@@ -448,9 +452,19 @@
+ 	if (Recalc || bCpsUpdatePalEveryFrame)
+       CpsPalUpdate(CpsSavePal);		// recalc whole palette if needed
+ 	
++   mbDrawRam = CpsRam90;
++   MBDrawPalette = CpsPal;
+    memset(pBurnDraw, 0, 384 * 224 * nBurnBpp);
+-
+-	Cps2Layers();
++   Cps2Layers();
++}
++
++void MBPaintCpsSnapshot(UINT8 *videoRam,UINT32 *colors)
++{
++   mbDrawRam = videoRam;
++   MBDrawPalette = colors;
++   CtvReady();
++   CpsClearScreen();
++   Cps2Layers();
+ }
+ 
+ INT32 CpsDraw(void)
+--- a/src/burn/drv/capcom/cps_obj.c
++++ b/src/burn/drv/capcom/cps_obj.c
+@@ -1,4 +1,9 @@
+ #include "cps.h"
++#include <stdio.h>
++#include <string.h>
++#include "mvsc-visible-sprite-range.h"
++#include "cps2-1944-opaque-sprites.h"
++static int predecodeSprites;
+ // CPS Objs (sprites)
+ 
+ INT32 nCpsObjectBank;
+@@ -28,6 +33,12 @@
+ 
+ INT32 CpsObjInit(void)
+ {
++   const char *driver = BurnDrvGetTextA(DRV_NAME);
++   const int nameIs1944 = driver && !strcmp(driver, "1944");
++   predecodeSprites = driver && (!strcmp(driver,"1944") || !strcmp(driver,"msh") ||
++         !strcmp(driver,"xmcota") || !strcmp(driver,"cybots") || !strcmp(driver,"ringdest"));
++   if (predecodeSprites)
++      fprintf(stderr,"CPS2_PREDECODED_SPRITES %s\n",driver);
+    INT32 i;
+    nMax = 0x400; /* CPS2 has 1024 sprites */
+ 	nFrameCount = 2;			// CPS2 sprites lagged by 1 frame and double buffered
+@@ -46,6 +57,13 @@
+ 	nGetNext=0;
+ 
+    memset(ZBuf, 0, 384 * 224 * 2);
++   memset(mb1944Depth, 0, sizeof(mb1944Depth));
++   mb1944EmptyCount = mb1944OpaqueCount = 0;
++   if (nameIs1944 && nCpsGfxLen >= 128) {
++      mb1944Coverage = (UINT8 *)BurnMalloc(nCpsGfxLen >> 7);
++      if (mb1944Coverage)
++         memset(mb1944Coverage, 0, nCpsGfxLen >> 7);
++   }
+    nMaxZMask = nZOffset = 0;
+    nMaxZValue = 1;
+ 
+@@ -62,6 +80,11 @@
+ 	}
+ 
+ 	BurnFree(ObjMem);
++   if (mb1944Coverage) {
++      fprintf(stderr, "CPS2_1944_OPAQUE_TOTAL %u %u\n", mb1944EmptyCount, mb1944OpaqueCount);
++      BurnFree(mb1944Coverage);
++      mb1944Coverage = NULL;
++   }
+ 
+ 	nFrameCount = 0;
+ 	nMax = 0;
+@@ -91,6 +114,28 @@
+ 	
+ 	if (Get==NULL) return 1;
+ 
++   // Convert each captured object once, before it enters the delayed frame.
++   if (predecodeSprites) {
++      UINT16 *decoded = (UINT16*)po;
++      for (pg = Get, i = 0; i < nMax; pg += 8, i++) {
++         const UINT16 *src = (const UINT16*)pg;
++         const UINT16 y = BURN_ENDIAN_SWAP_INT16(src[1]);
++         if (y & 0x8000)
++            break;
++         const UINT16 attr = BURN_ENDIAN_SWAP_INT16(src[3]);
++         if (attr >= 0xff00)
++            break;
++         const UINT16 x = BURN_ENDIAN_SWAP_INT16(src[0]);
++         if (!(x | attr))
++            continue;
++         decoded[0] = x;
++         decoded[1] = y;
++         decoded[2] = BURN_ENDIAN_SWAP_INT16(src[2]);
++         decoded[3] = attr;
++         decoded += 4;
++         ++pof->nCount;
++      }
++   } else {
+ 	// Make a copy of all active sprites in the list
+ 	for (pg = Get, i = 0; i < nMax; pg += 8, i++) {
+ 		UINT16* ps = (UINT16*)pg;
+@@ -112,6 +157,7 @@
+ 		pof->nCount++;
+ 		po += 8;
+ 	}
++   }
+ 
+ 	nGetNext++;
+ 	if (nGetNext >= nFrameCount)
+@@ -128,6 +174,7 @@
+    {
+ 		// The Z buffer might moverflow the next fram, so initialise it
+ 		memset(ZBuf, 0, 384 * 224 * 2);
++      memset(mb1944Depth, 0, sizeof(mb1944Depth));
+ 		nZOffset = 0;
+ 	}
+ 
+@@ -138,7 +185,8 @@
+ }
+ 
+ // Delay sprite drawing by one frame
+-INT32 Cps2ObjDraw(INT32 nLevelFrom, INT32 nLevelTo)
++static inline __attribute__((always_inline))
++INT32 drawCps2Objects(INT32 nLevelFrom, INT32 nLevelTo, int decoded)
+ {
+ 	CpstOneDoFn pCpstOne;
+ 	const INT32 nPsAdd = 4;
+@@ -154,7 +202,8 @@
+    {
+       INT32 x, y, n, a, bx, by, dx, dy;
+       INT32 nFlip;
+-      INT32 v = BURN_ENDIAN_SWAP_INT16(ps[0]) >> 13;
++      const UINT16 rawX = decoded ? ps[0] : BURN_ENDIAN_SWAP_INT16(ps[0]);
++      INT32 v = rawX >> 13;
+ 
+       // Check if sprite is between these levels
+       if (v > nLevelTo)
+@@ -176,10 +225,11 @@
+       else
+          pCpstOne = CpstOneObjDoX[0];
+ 
+-      x = BURN_ENDIAN_SWAP_INT16(ps[0]);
+-      y = BURN_ENDIAN_SWAP_INT16(ps[1]);
+-      n = BURN_ENDIAN_SWAP_INT16(ps[2]);
+-      a = BURN_ENDIAN_SWAP_INT16(ps[3]);
++      x = rawX;
++      const UINT16 rawY = decoded ? ps[1] : BURN_ENDIAN_SWAP_INT16(ps[1]);
++      y = rawY;
++      n = decoded ? ps[2] : BURN_ENDIAN_SWAP_INT16(ps[2]);
++      a = decoded ? ps[3] : BURN_ENDIAN_SWAP_INT16(ps[3]);
+ 
+       if (a & 0x80)	// marvel vs capcom ending sprite off-set
+          x += CpsSaveFrg[0][0x9];
+@@ -211,10 +261,10 @@
+       //		y -= CpsSaveFrg[0][0xB];
+ 
+ #endif
+-      n |= (BURN_ENDIAN_SWAP_INT16(ps[1]) & 0x6000) << 3;	// high bits of address
++      n |= (rawY & 0x6000) << 3;	// high bits of address
+ 
+       // Find the palette for the tiles on this sprite
+-      CpstPal = CpsPal + ((a & 0x1F) << 4);
++      CpstPal = MBDrawPalette + ((a & 0x1F) << 4);
+ 
+       nFlip = (a >> 5) & 3;
+       // Find out sprite size
+@@ -228,6 +278,37 @@
+          nCpstType = CTT_16X16;
+ 
+       nCpstFlip = nFlip;
++      if (decoded) {
++         int left=0,right=bx,top=0,bottom=by;
++         const int clipped = (nCpstType & CTT_CARE) != 0;
++         const int flipX = nFlip & 1, flipY = nFlip & 2;
++         if (clipped) {
++            mbVisibleSpriteRange(x,bx,384,flipX,&left,&right);
++            mbVisibleSpriteRange(y,by,224,flipY,&top,&bottom);
++         }
++         if (left == right || top == bottom)
++            continue;
++
++         // Keep the original Z order and tile indexing for all visible tiles.
++         // Interior tiles of a partly clipped object can use the full painter.
++         const int xStart = x + 16 * (flipX ? bx - left - 1 : left);
++         const int xStep = flipX ? -16 : 16;
++         for (dy = top; dy < bottom; ++dy) {
++            nCpstY = y + 16 * (flipY ? by - dy - 1 : dy);
++            const int rowClipped = (UINT32)nCpstY > 224 - 16;
++            const UINT32 tileRow = ((n & ~15) + 16 * dy) << 7;
++            int screenX = xStart;
++            for (dx = left; dx < right; ++dx, screenX += xStep) {
++               nCpstX = screenX;
++               if (clipped)
++                  nCpstType = CTT_16X16 | ((rowClipped || (UINT32)screenX > 384 - 16) ? CTT_CARE : 0);
++               nCpstTile = tileRow + (((n + dx) & 15) << 7);
++               if (!mb1944Coverage || pCpstOne != CpstOneObjDoX[1] || !mb1944DrawMaskedTile())
++                  pCpstOne();
++            }
++         }
++         continue;
++      }
+       for (dy = 0; dy < by; dy++) {
+          for (dx = 0; dx < bx; dx++) {
+             INT32 ex, ey;
+@@ -256,3 +337,10 @@
+ 
+ 	return 0;
+ }
++
++INT32 Cps2ObjDraw(INT32 nLevelFrom, INT32 nLevelTo)
++{
++   if (predecodeSprites)
++      return drawCps2Objects(nLevelFrom,nLevelTo,1);
++   return drawCps2Objects(nLevelFrom,nLevelTo,0);
++}
+--- a/src/burn/drv/capcom/cps_run.c
++++ b/src/burn/drv/capcom/cps_run.c
+@@ -10,6 +10,17 @@
+ // CPS - Run
+ #include "cps.h"
+ #include <retro_inline.h>
++#include <stdio.h>
++
++static int mbParallelPainting;
++static unsigned mbPaintedFrames;
++extern void MBSoundStartTask(void (*task)(void));
++extern void MBSoundWait(void);
++
++static void MBPaintFrame(void)
++{
++   MBPaintCpsSnapshot(mbVideoRam,mbVideoColors);
++}
+ /* Snapshot every renderer-visible 16 KiB page, including each raster slice
+    and the live palette. Other video RAM cannot be read by CpsDraw. */
+ static unsigned MBVideoPageMask(unsigned mask,unsigned address,unsigned length) {
+@@ -131,6 +142,10 @@
+ 
+ INT32 CpsRunInit()
+ {
++   const char *name = BurnDrvGetTextA(DRV_NAME);
++   mbParallelPainting = name && (!strcmp(name,"1944") || !strcmp(name,"msh") ||
++         !strcmp(name,"ringdest") || !strcmp(name,"xmcota") || !strcmp(name,"cybots"));
++   mbPaintedFrames = 0;
+ 	SekInit(0, 0x68000);					// Allocate 68000
+ 	
+ 	if (CpsMemInit())						// Memory init
+@@ -173,6 +188,8 @@
+ 
+ INT32 CpsRunExit()
+ {
++   if (mbPaintedFrames)
++      fprintf(stderr,"CPS2_VBLANK_PAINTED %s %u\n",BurnDrvGetTextA(DRV_NAME),mbPaintedFrames);
+ 	if (CpsBootlegEEPROM) EEPROMExit();
+ 
+ 	// Sound exit
+@@ -376,25 +393,35 @@
+ 	SekSetIRQLine(2, SEK_IRQSTATUS_AUTO);				// VBlank
+  int mbDefer=mbOutputParallel && MBDeferredDrawEnabled && !nSkipFrame;
+  unsigned char mbRecalc=0;
++ const int parallelPaint = mbDefer && mbParallelPainting && !bCpsUpdatePalEveryFrame;
+  if(mbDefer) {
+   if(bCpsUpdatePalEveryFrame)GetPalette(0,6);
+   if(CpsRecalcPal || bCpsUpdatePalEveryFrame)CpsPalUpdate(CpsSavePal);
+   memcpy(mbVideoColors,CpsPal,sizeof(mbVideoColors));
+   MBVideoCopyRam();
+-  memcpy(mbVideoReg,CpsReg,sizeof(mbVideoReg));
+-  memcpy(mbVideoPal,CpsSavePal,sizeof(mbVideoPal));
++  if (!parallelPaint) {
++   memcpy(mbVideoReg,CpsReg,sizeof(mbVideoReg));
++   memcpy(mbVideoPal,CpsSavePal,sizeof(mbVideoPal));
++  }
+   mbRecalc=0; /* Palette update already occurred at the original display time. */
+   /* Match CpsDraw's visible-to-CPU flag effect before running VBlank. */
+   CpsRecalcPal=0;
++  if (parallelPaint) {
++   // The sprite list and raster registers are stable until the next frame.
++   // Render on the sound worker while this thread finishes 68000 and QSound.
++   MBSoundStartTask(MBPaintFrame);
++   ++mbPaintedFrames;
++  }
+  } else if(!nSkipFrame)CpsDraw();
+ 	SekRun(nCpsCycles - SekTotalCycles());	
+ 
+ 	nCpsCyclesExtra = SekTotalCycles() - nCpsCycles;
+ 
+-	if (!Cps2DisableQSnd) {if(mbOutputParallel)MBSoundStart();else QsndEndFrame();}
++	if (!Cps2DisableQSnd) {if(mbOutputParallel && !parallelPaint)MBSoundStart();else QsndEndFrame();}
+ 
+  SekClose();
+- if(mbDefer) {
++ if (parallelPaint) MBSoundWait();
++ else if(mbDefer) {
+   unsigned char *ram=CpsRam90,*reg=CpsReg,*pal=CpsSavePal;
+   unsigned int *colors=CpsPal;
+   unsigned char nextRecalc=CpsRecalcPal;
+--- a/src/burn/drv/capcom/cpst.c
++++ b/src/burn/drv/capcom/cpst.c
+@@ -180,7 +180,7 @@
+   pCtvTile=CpsGfx+offset;nCtvTileAdd=16;
+   if(a&0x40){pCtvTile+=31*16;nCtvTileAdd=-16;}
+   pCtvLine=(UINT8*)(pixels+y*32*416+x*32);
+-  CpstPal=CpsPal+((0x60|(a&31))<<4);
++  CpstPal=MBDrawPalette+((0x60|(a&31))<<4);
+   CtvDo2[0x18|((a>>5)&1)]();
+  }
+  nBurnPitch=savedPitch;nCtvTileAdd=savedAdd;pCtvTile=savedTile;pCtvLine=savedLine;CpstPal=savedPal;
+@@ -199,7 +199,7 @@
+   pCtvTile=CpsGfx+offset;nCtvTileAdd=8;
+   if(a&0x40){pCtvTile+=15*8;nCtvTileAdd=-8;}
+   pCtvLine=(UINT8*)(pixels+y*16*1024+x*16);
+-  CpstPal=CpsPal+((0x40|(a&31))<<4);
++  CpstPal=MBDrawPalette+((0x40|(a&31))<<4);
+   CtvDo2[0x08|((a>>5)&1)]();
+  }
+  nBurnPitch=savedPitch;nCtvTileAdd=savedAdd;pCtvTile=savedTile;pCtvLine=savedLine;CpstPal=savedPal;
+@@ -215,7 +215,7 @@
+  unsigned size=layer==1?8:layer==2?16:32;
+  nBurnPitch=pitch*2;nCtvTileAdd=layer==3?16:8;pCtvTile=CpsGfx+offset;
+  if(a&0x40){pCtvTile+=(size-1)*nCtvTileAdd;nCtvTileAdd=-nCtvTileAdd;}
+- pCtvLine=(UINT8*)destination;CpstPal=CpsPal+((layer*0x20|(a&31))<<4);
++ pCtvLine=(UINT8*)destination;CpstPal=MBDrawPalette+((layer*0x20|(a&31))<<4);
+  CtvDo2[(layer==1?0:layer==2?0x08:0x18)|((a>>5)&1)]();
+  nBurnPitch=savedPitch;nCtvTileAdd=savedAdd;pCtvTile=tile;pCtvLine=line;CpstPal=pal;
+ }
+--- a/src/burn/drv/capcom/magicbox_qsound.cpp
++++ b/src/burn/drv/capcom/magicbox_qsound.cpp
+@@ -3,3 +3,5 @@
+ static void finishSound(){QsndEndFrame();}
+ extern "C" void MBSoundStart(){MBWorker().start(finishSound);}
+ extern "C" void MBSoundWait(){MBWorker().wait();}
++
++extern "C" void MBSoundStartTask(void (*task)()){MBWorker().start(task);}
+--- a/src/burn/drv/capcom/magicbox_ringtiles.h
++++ b/src/burn/drv/capcom/magicbox_ringtiles.h
+@@ -103,7 +103,7 @@
+   if(changed){
+    if(!mbIndexPaletteReady){for(unsigned i=0;i<0xc00;++i)mbIndexPalette[i]=i&511;mbIndexPaletteReady=1;fprintf(stderr,"HYBRID_INDEX_CACHE_READY driver=%s\n",BurnDrvGetTextA(DRV_NAME));}
+    for(unsigned y=0;y<r->size;++y)memset(r->indices+(py+y)*r->width+px,0,r->size*2);
+-   uint32_t *real=CpsPal;CpsPal=mbIndexPalette;MBRingPaint(layer,raw,r->indices+py*r->width+px,r->width);CpsPal=real;
++   uint32_t *real=MBDrawPalette;MBDrawPalette=mbIndexPalette;MBRingPaint(layer,raw,r->indices+py*r->width+px,r->width);MBDrawPalette=real;
+    if(r->direct)for(unsigned y=0;y<r->size;++y){const uint16_t *pixels=r->indices+(py+y)*r->width+px;uint16_t *codes=mbIndexPairCodes+((py+y)*r->width+px)/2;
+     for(unsigned x=0;x<r->size;x+=2)codes[x/2]=(uint16_t)((pixels[x]<<4)|(pixels[x+1]&15));}
+   }
+@@ -126,9 +126,9 @@
+  k->generation=r->generation[bank];
+ }
+ static int MBRingDraw(unsigned layer,const uint8_t *map,int sx,int sy) {
+- if(!MBRingCacheEnabled||!map||!CpsGfx||!CpsPal||!pBurnDraw||nBurnBpp!=2||nBurnPitch!=768||nStartline<0||nEndline>224||nEndline<=nStartline)return 0;
++ if(!MBRingCacheEnabled||!map||!CpsGfx||!MBDrawPalette||!pBurnDraw||nBurnBpp!=2||nBurnPitch!=768||nStartline<0||nEndline>224||nEndline<=nStartline)return 0;
+  MBRing *r=layer==1?&mbr1:layer==2?&mbr2:&mbr3;
+- const uint32_t *palette=CpsPal+layer*0x200;
++ const uint32_t *palette=MBDrawPalette+layer*0x200;
+  if(mbIndexedDriver<0) {
+   const char *name=BurnDrvGetTextA(DRV_NAME);
+   mbIndexedDriver=name&&!strncmp(name,"gigawing",8)?1:name&&!strncmp(name,"mvsc",4)?2:name&&!strcmp(name,"mshvsf")?3:0;
+--- a/src/burn/drv/capcom/magicbox_scroll2_cache.h
++++ b/src/burn/drv/capcom/magicbox_scroll2_cache.h
+@@ -54,11 +54,11 @@
+  return 0; /* At most 512 distinct entries: an unused RGB565 code exists. */
+ }
+ static int MBScroll2Draw(const uint8_t *map,int sx,int sy){
+- if(!MBScroll2CacheEnabled||!map||!CpsPal||!pBurnDraw||nBurnBpp!=2||nBurnPitch!=768||nStartline!=0||nEndline!=224){++mb2.rejected;return 0;}
++ if(!MBScroll2CacheEnabled||!map||!MBDrawPalette||!pBurnDraw||nBurnBpp!=2||nBurnPitch!=768||nStartline!=0||nEndline!=224){++mb2.rejected;return 0;}
+  struct MB2Meta m;memset(&m,0,sizeof(m));
+  m.gfx=(uintptr_t)CpsGfx;m.map=(uintptr_t)map;m.gfxlen=nCpsGfxLen;m.gfxmask=nCpsGfxMask;m.offset=nCpsGfxScroll[2];
+  m.tx=0;m.ty=(sy>>4)&63;m.ssf2t=Ssf2t;m.xmcota=Xmcota;
+- const uint32_t *palette=CpsPal+0x400;
++ const uint32_t *palette=MBDrawPalette+0x400;
+  int same=mb2.valid&&!memcmp(&m,&mb2.meta,sizeof(m))&&!memcmp(palette,mb2.palette,sizeof(mb2.palette));
+  /* Only the 15 tile rows contributing to this canvas affect its pixels.
+     Other tile rows can also hold the live row-scroll table. */
+--- a/src/burn/drv/capcom/magicbox_scroll3_cache.h
++++ b/src/burn/drv/capcom/magicbox_scroll3_cache.h
+@@ -47,11 +47,11 @@
+  return 0; /* At most 512 distinct entries: an unused RGB565 code exists. */
+ }
+ static int MBScroll3Draw(const uint8_t *map,int sx,int sy){
+- if(!MBScroll3CacheEnabled||!map||!CpsPal||!pBurnDraw||nBurnBpp!=2||nBurnPitch!=768||nStartline!=0||nEndline!=224){++mb3.rejected;return 0;}
++ if(!MBScroll3CacheEnabled||!map||!MBDrawPalette||!pBurnDraw||nBurnBpp!=2||nBurnPitch!=768||nStartline!=0||nEndline!=224){++mb3.rejected;return 0;}
+  struct MB3Meta m;memset(&m,0,sizeof(m));
+  m.gfx=(uintptr_t)CpsGfx;m.map=(uintptr_t)map;m.gfxlen=nCpsGfxLen;m.gfxmask=nCpsGfxMask;m.offset=nCpsGfxScroll[3];
+  m.tx=(sx>>5)&63;m.ty=(sy>>5)&63;m.ssf2t=Ssf2t;m.xmcota=Xmcota;
+- const uint32_t *palette=CpsPal+0x600;
++ const uint32_t *palette=MBDrawPalette+0x600;
+  int same=mb3.valid&&!memcmp(&m,&mb3.meta,sizeof(m))&&!memcmp(palette,mb3.palette,sizeof(mb3.palette))&&!memcmp(map,mb3.tilemap,sizeof(mb3.tilemap));
+  if(!same){
+   mb3.meta=m;memcpy(mb3.palette,palette,sizeof(mb3.palette));memcpy(mb3.tilemap,map,sizeof(mb3.tilemap));
+--- /dev/null
++++ b/src/burn/drv/capcom/mvsc-visible-sprite-range.h
+@@ -0,0 +1,17 @@
++/* Visible interval of a sprite's nonoverlapping 16-pixel tiles. */
++#ifndef MB_VISIBLE_SPRITE_RANGE_H
++#define MB_VISIBLE_SPRITE_RANGE_H
++static inline void mbVisibleSpriteRange(int origin,int tiles,int limit,int flip,
++                                       int *begin,int *end)
++{
++    if (origin >= limit || origin + 16 * tiles <= 0) {
++        *begin = *end = 0;
++        return;
++    }
++    const int first = origin < 0 ? -origin / 16 : 0;
++    const int visibleEnd = (limit - 1 - origin) / 16 + 1;
++    const int last = visibleEnd < tiles ? visibleEnd : tiles;
++    *begin = flip ? tiles - last : first;
++    *end = flip ? tiles - first : last;
++}
++#endif
+--- a/src/burn/drv/capcom/cps_draw.c
++++ b/src/burn/drv/capcom/cps_draw.c
+@@ -43,7 +43,10 @@
+ void DrawFnInit(void)
+ {
+  const char *name=BurnDrvGetTextA(DRV_NAME);
+- scroll3TileReuse=name&&!strcmp(name,"mshvsf");
++ const int useMeasuredScroll3 = name && (!strcmp(name, "1944") || !strcmp(name, "ringdest") || !strcmp(name, "xmcota"));
++ scroll3TileReuse = useMeasuredScroll3 || (name && !strcmp(name, "mshvsf"));
++ if (useMeasuredScroll3)
++    fprintf(stderr, "CPS2_SCROLL3_REUSE_ENABLED %s\n", name);
+  scroll3Graphics=0;
+  MBScroll3Reset();MBScroll2Reset();MBRingReset();
+ }

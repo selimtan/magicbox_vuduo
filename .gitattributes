@@ -5,3 +5,5 @@
 # Vendored API headers keep upstream formatting.
 games/libretro.h -whitespace
 meta-magicbox/recipes-games/**/libretro.h -whitespace
+# Preserve the upstream FBNeo license bytes used by the recipe checksum.
+meta-magicbox/recipes-games/fba/files/magicbox-fbneo-license.txt -whitespace

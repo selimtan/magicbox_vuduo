@@ -1,11 +1,17 @@
 #include <fstream>
+#include <pthread.h>
+#include <system_error>
+#include "src/burn/drv/neogeo/mb-neo-deferred.h"
 #include <cstdlib>
 /* Native libretro host for Magic Box. SPDX-License-Identifier: GPL-2.0-or-later */
 #include "libretro.h"
 #include "gameprotocol.h"
+#include "gamepad.h"
 #include "core-video.h"
+#define MB_ASYNC_RGB565_TRANSFER
 #include "magicbox_async_display.h"
 #include "magicbox_resample.h"
+#include "magicbox_audioclock.h"
 #include <algorithm>
 #include <chrono>
 #include <cerrno>
@@ -26,6 +32,7 @@
 #include <sys/mman.h>
 #include <sys/prctl.h>
 #include <sys/stat.h>
+#include <sys/vfs.h>
 #include <thread>
 #include <unistd.h>
 #include <vector>
@@ -38,6 +45,7 @@ std::unique_ptr<MBAsyncDisplay> directDisplay;
 volatile sig_atomic_t interrupted = 0;
 unsigned pixelFormat = RETRO_PIXEL_FORMAT_0RGB1555;
 std::string systemDirectory, saveDirectory;
+bool mappedSprites = false;
 std::map<std::string, std::string> variables;
 retro_audio_buffer_status_callback audioBuffer{};
 void videoIndexed(const void *,unsigned,unsigned,size_t,const uint32_t *,unsigned);
@@ -100,12 +108,22 @@ void videoIndexed(const void *data,unsigned width,unsigned height,size_t pitch,c
         throw std::runtime_error("Native frame queue stopped");
     shared->videoFrames.fetch_add(1);
 }
-void video(const void *data,unsigned width,unsigned height,size_t pitch) {
+void renderVideo(const void *data,unsigned width,unsigned height,size_t pitch,unsigned sequence) {
     if(!data||!width||!height||width>Width||height>Height)
         throw std::runtime_error("Invalid or missing frame with frame skipping disabled");
-    if(!directDisplay->frame(data,width,height,pitch,pixelFormat,nullptr,shared->frames.load()+1))
+    if(!directDisplay->frame(data,width,height,pitch,pixelFormat,nullptr,sequence))
         throw std::runtime_error("Native frame queue stopped");
     shared->videoFrames.fetch_add(1);
+}
+void renderOwned(std::vector<uint16_t> &pixels,unsigned width,unsigned height,unsigned sequence) {
+    if (pixelFormat != RETRO_PIXEL_FORMAT_RGB565)
+        throw std::runtime_error("Native owned frame requires RGB565");
+    if (!directDisplay->takeRGB565(pixels,width,height,sequence))
+        throw std::runtime_error("Native frame queue stopped");
+    shared->videoFrames.fetch_add(1);
+}
+void video(const void *data,unsigned width,unsigned height,size_t pitch) {
+    renderVideo(data,width,height,pitch,shared->frames.load()+1);
 }
 class Audio {
     void *library = nullptr, *pcm = nullptr;
@@ -119,13 +137,17 @@ class Audio {
     bool isPaused = false;
     long (*available)(void *) = nullptr;
     int (*sizes)(void *, unsigned long *, unsigned long *) = nullptr;
-    unsigned deviceRate = 48000, periodFrames = 1024;
+    unsigned deviceRate = 48000, periodFrames = 1024, prefillPeriods = 8;
     double sourceRate = 48000;
     MBResampler resampler;
+    MagicBoxAudio::Clock sourceClock;
+    double audioCPUSeconds=0;
+    static double threadCPU(){timespec t{};clock_gettime(CLOCK_THREAD_CPUTIME_ID,&t);return t.tv_sec+t.tv_nsec/1e9;}
     std::vector<int16_t> converted;
 public:
-    void start(double requestedRate) {
-        sourceRate = requestedRate;
+    void start(double requestedRate,double fps, unsigned prefill) {
+        prefillPeriods = prefill;
+        sourceRate = requestedRate;sourceClock.configure(requestedRate,fps);
 
         library = dlopen("libasound.so.2", RTLD_NOW | RTLD_LOCAL);
         if (!library) { shared->audioError.store(1); return; }
@@ -170,7 +192,7 @@ public:
         buffer = period * periods;
         success = success && !hw_params_set_buffer_size_near(pcm, hardware, &buffer) && !hw_params(pcm, hardware) &&
             !sw_params_malloc(&software) && !sw_params_current(pcm, software) &&
-            !sw_params_set_start_threshold(pcm, software, period * 6) && !sw_params_set_avail_min(pcm, software, period) &&
+            !sw_params_set_start_threshold(pcm, software, period * prefillPeriods) && !sw_params_set_avail_min(pcm, software, period) &&
             !sw_params(pcm, software);
         if (hardware && hw_params_free) hw_params_free(hardware);
         if (software && sw_params_free) sw_params_free(software);
@@ -185,7 +207,11 @@ public:
         if (!pcm || value == isPaused) return;
         if (value && drop) drop(pcm);
         if (!value && prepare) prepare(pcm);
-        isPaused = value;
+        isPaused = value;sourceClock.reset();
+    }
+    void frameClock(size_t frames,double seconds){
+        const double rate=sourceClock.frame(frames,seconds+audioCPUSeconds,shared->queuedAudioFrames.load(),periodFrames*prefillPeriods);
+        if(rate>0){sourceRate=rate;resampler.rate(sourceRate,deviceRate);}
     }
     void status() {
         if (pcm && state) shared->pcmState.store(state(pcm));
@@ -208,6 +234,7 @@ public:
         if (!pcm) return frames;
         // Tested fixed-point linear interpolation with a reusable buffer.
         converted.resize((static_cast<size_t>(frames * deviceRate / sourceRate) + 4) * 2);
+        const double cpuBefore=threadCPU();
         const auto outputFrames = resampler.run(data, frames, converted.data());
         size_t done = 0;
         while (done < outputFrames && !interrupted && !shared->stop.load()) {
@@ -218,76 +245,43 @@ public:
             } else if (result) { done += result; shared->pcmFrames.fetch_add(result); }
             else break;
         }
+        audioCPUSeconds=std::max(0.0,threadCPU()-cpuBefore);
         return frames;
     }
     ~Audio() { if (pcm && close) close(pcm); if (library) dlclose(library); }
 };
 std::unique_ptr<Audio> audio;
-size_t samples(const int16_t *data, size_t frames) { return audio->samples(data, frames); }
-void sample(int16_t left, int16_t right) { const int16_t pair[] = {left, right}; samples(pair, 1); }
-struct Pad { int fd = -1; uint32_t buttons = 0; };
-std::vector<Pad> pads;
+std::vector<int16_t> frameAudio;
+size_t samples(const int16_t *data,size_t frames){if(data&&frames)frameAudio.insert(frameAudio.end(),data,data+frames*2);return frames;}
+void sample(int16_t left,int16_t right){frameAudio.push_back(left);frameAudio.push_back(right);}
+MagicBoxPad::Hub pads;
 unsigned inputMask[2]{};
-int button(unsigned code) {
-    switch (code) {
-    case BTN_SOUTH: return RETRO_DEVICE_ID_JOYPAD_B;
-    case BTN_EAST: return RETRO_DEVICE_ID_JOYPAD_A;
-    case BTN_NORTH: return RETRO_DEVICE_ID_JOYPAD_X;
-    case BTN_WEST: return RETRO_DEVICE_ID_JOYPAD_Y;
-    case BTN_TL: return RETRO_DEVICE_ID_JOYPAD_L;
-    case BTN_TR: return RETRO_DEVICE_ID_JOYPAD_R;
-    case BTN_SELECT: return RETRO_DEVICE_ID_JOYPAD_SELECT;
-    case BTN_START: return RETRO_DEVICE_ID_JOYPAD_START;
-    case BTN_DPAD_UP: return RETRO_DEVICE_ID_JOYPAD_UP;
-    case BTN_DPAD_DOWN: return RETRO_DEVICE_ID_JOYPAD_DOWN;
-    case BTN_DPAD_LEFT: return RETRO_DEVICE_ID_JOYPAD_LEFT;
-    case BTN_DPAD_RIGHT: return RETRO_DEVICE_ID_JOYPAD_RIGHT;
-    default: return -1;
-    }
-}
-void findPads() {
-    for (const auto &entry : std::filesystem::directory_iterator("/dev/input")) {
-        if (entry.path().filename().string().rfind("event", 0)) continue;
-        const int fd = ::open(entry.path().c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
-        if (fd < 0) continue;
-        unsigned long bits[(KEY_MAX + 8 * sizeof(long)) / (8 * sizeof(long))]{};
-        const auto test = [&](unsigned bit) { return bits[bit / (8 * sizeof(long))] & (1UL << (bit % (8 * sizeof(long)))); };
-        ioctl(fd, EVIOCGBIT(EV_KEY, sizeof(bits)), bits);
-        if (!test(BTN_GAMEPAD) && !test(BTN_JOYSTICK)) { ::close(fd); continue; }
-        pads.push_back({fd, 0}); if (pads.size() == 2) break;
-    }
-}
+bool padAxes = false;
+Clock::time_point backHeld{};
 void poll() {
-    for (unsigned player = 0; player < 2; ++player) {
-        inputMask[player] = shared->input[player].load();
-        if (player >= pads.size()) continue;
-        auto &pad = pads[player]; input_event event{};
-        while (::read(pad.fd, &event, sizeof(event)) == sizeof(event)) {
-            if (event.type == EV_KEY) {
-                const int index = button(event.code);
-                if (index >= 0) { if (event.value) pad.buttons |= 1U << index; else pad.buttons &= ~(1U << index); }
-            } else if (event.type == EV_ABS) {
-                int negative = -1, positive = -1;
-                if (event.code == ABS_HAT0X || event.code == ABS_X) { negative = RETRO_DEVICE_ID_JOYPAD_LEFT; positive = RETRO_DEVICE_ID_JOYPAD_RIGHT; }
-                if (event.code == ABS_HAT0Y || event.code == ABS_Y) { negative = RETRO_DEVICE_ID_JOYPAD_UP; positive = RETRO_DEVICE_ID_JOYPAD_DOWN; }
-                if (negative >= 0) {
-                    int value = event.value;
-                    if (event.code == ABS_X || event.code == ABS_Y) {
-                        input_absinfo info{}; if (!ioctl(pad.fd, EVIOCGABS(event.code), &info)) {
-                            int center = (info.minimum + info.maximum) / 2, dead = (info.maximum - info.minimum) / 4;
-                            value = event.value < center - dead ? -1 : event.value > center + dead ? 1 : 0;
-                        }
-                    }
-                    pad.buttons &= ~((1U << negative) | (1U << positive));
-                    if (value) pad.buttons |= 1U << (value < 0 ? negative : positive);
-                }
-            }
-        }
-        inputMask[player] |= pad.buttons;
-    }
+    pads.pollGame(*shared,inputMask,mbPresentInputLagFd);
+    if(pads.mask(0)&(1U<<MagicBoxPad::Back)) {
+        if(backHeld==Clock::time_point{})backHeld=Clock::now();
+        if(Clock::now()-backHeld>=std::chrono::seconds(2))shared->stop.store(1);
+    }else backHeld={};
 }
-int16_t input(unsigned player, unsigned device, unsigned, unsigned id) {
-    return player < 2 && device == RETRO_DEVICE_JOYPAD && id < 16 && (inputMask[player] & (1U << id)) ? 1 : 0;
+int16_t input(unsigned player, unsigned device, unsigned index, unsigned id) {
+    if (player >= 2) return 0;
+    const unsigned buttons = inputMask[player];
+    if (device == RETRO_DEVICE_JOYPAD)
+        return id < 16 && (buttons & (1U << id));
+    if (!padAxes || device != RETRO_DEVICE_ANALOG || index != RETRO_DEVICE_INDEX_ANALOG_LEFT)
+        return 0;
+
+    // Existing gamepad profiles map the D-pad and left stick to these directions.
+    // The Neo Geo trackball and paddle consume a signed relative delta per frame.
+    if (id == RETRO_DEVICE_ID_ANALOG_X)
+        return 16384 * (int(bool(buttons & (1U << MagicBoxPad::Right))) -
+                        int(bool(buttons & (1U << MagicBoxPad::Left))));
+    if (id == RETRO_DEVICE_ID_ANALOG_Y)
+        return 16384 * (int(bool(buttons & (1U << MagicBoxPad::Down))) -
+                        int(bool(buttons & (1U << MagicBoxPad::Up))));
+    return 0;
 }
 template<class T> T symbol(void *library, const char *name) {
     auto value = reinterpret_cast<T>(dlsym(library, name));
@@ -295,6 +289,176 @@ template<class T> T symbol(void *library, const char *name) {
     return value;
 }
 }
+extern "C" uint8_t *magicboxNeoMapBuffer(size_t bytes, const char *purpose) {
+    constexpr size_t minimumBufferBytes = 8 * 1024 * 1024;
+    if (bytes < minimumBufferBytes) return nullptr;
+
+    struct stat root{}, destination{};
+    struct statfs filesystem{};
+    if (stat("/", &root) || stat(saveDirectory.c_str(), &destination) ||
+        root.st_dev == destination.st_dev || statfs(saveDirectory.c_str(), &filesystem) ||
+        filesystem.f_type == 0x01021994)
+        return nullptr;
+
+    std::string scratch = saveDirectory + "/.magicbox-neogeo-buffer-XXXXXX";
+    const int fd = mkstemp(scratch.data());
+    if (fd < 0) return nullptr;
+    // The inode belongs to this mapping. Kernel cleanup also covers a killed worker.
+    if (unlink(scratch.c_str()) != 0) {
+        close(fd);
+        return nullptr;
+    }
+    if (posix_fallocate(fd, 0, bytes) != 0) {
+        close(fd);
+        return nullptr;
+    }
+    void *mapped = mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    close(fd);
+    if (mapped == MAP_FAILED) return nullptr;
+    fprintf(stderr, "NEOGEO_HDD_BUFFER %s bytes=%zu\n", purpose, bytes);
+    return static_cast<uint8_t *>(mapped);
+}
+
+extern "C" void magicboxNeoPinRenderer() { mbGamePinCPU(0); }
+
+namespace {
+
+constexpr size_t spriteWriteChunk = 512 * 1024;
+constexpr size_t spriteDirectAlignment = 4096;
+
+bool syncSpriteStore(int fd) {
+    int status;
+    do { status = fdatasync(fd); } while (status && errno == EINTR);
+    return status == 0;
+}
+
+bool writeSpriteChunk(int fd, const uint8_t *data, size_t length, size_t offset, size_t alignment) {
+    size_t written = 0;
+    while (written < length) {
+        const auto count = pwrite(fd, data + written, length - written, offset + written);
+        if (count < 0 && errno == EINTR)
+            continue;
+        if (count <= 0)
+            return false;
+        written += count;
+        if (written != length && written % alignment)
+            return false;
+    }
+    return true;
+}
+
+bool writeDirectSprites(int fd, const uint8_t *source, size_t bytes) {
+    if (bytes % spriteDirectAlignment)
+        return false;
+    void *memory = nullptr;
+    if (posix_memalign(&memory, spriteDirectAlignment, spriteWriteChunk))
+        return false;
+    std::unique_ptr<void, decltype(&free)> allocation(memory, free);
+    auto *buffer = static_cast<uint8_t *>(memory);
+    const int flags = fcntl(fd, F_GETFL);
+    if (flags == -1 || fcntl(fd, F_SETFL, flags | O_DIRECT) == -1)
+        return false;
+
+    bool complete = true;
+    for (size_t offset = 0; offset < bytes; offset += spriteWriteChunk) {
+        const size_t length = std::min(spriteWriteChunk, bytes - offset);
+        memcpy(buffer, source + offset, length);
+        if (!writeSpriteChunk(fd, buffer, length, offset, spriteDirectAlignment)) {
+            complete = false;
+            break;
+        }
+    }
+    const bool bufferedAgain = fcntl(fd, F_SETFL, flags) == 0;
+    return complete && bufferedAgain && syncSpriteStore(fd);
+}
+
+}
+
+#include "neo-compressed-sprites.h"
+
+static bool useDirectSpriteStore;
+static uint8_t *spriteStoreMapping;
+static size_t spriteStoreBytes;
+
+extern "C" uint8_t *magicboxNeoStoreSprites(const uint8_t *source, size_t bytes) {
+    struct stat root{}, destination{};
+    struct statfs filesystem{};
+    if (stat("/", &root) || stat(saveDirectory.c_str(), &destination) ||
+        root.st_dev == destination.st_dev || statfs(saveDirectory.c_str(), &filesystem) ||
+        filesystem.f_type != 0xef53) {
+        fprintf(stderr,"NEOGEO_SPRITE_STORE_STORAGE_FAILURE errno=%d fs=%lx\n",errno,static_cast<unsigned long>(filesystem.f_type));
+        return nullptr;
+    }
+
+    std::string scratch = saveDirectory + "/.magicbox-neo-render-XXXXXX";
+    const int fd = mkstemp(scratch.data());
+    if (fd < 0) {
+        fprintf(stderr,"NEOGEO_SPRITE_STORE_CREATE_FAILURE %d\n",errno);
+        return nullptr;
+    }
+    const int removed = unlink(scratch.c_str());
+    const int allocated = removed ? errno : posix_fallocate(fd, 0, bytes);
+    if (allocated) {
+        fprintf(stderr,"NEOGEO_SPRITE_STORE_ALLOC_FAILURE %d\n",allocated);
+        close(fd);
+        return nullptr;
+    }
+
+    const auto storeStart = std::chrono::steady_clock::now();
+    if (useDirectSpriteStore && writeDirectSprites(fd, source, bytes)) {
+        const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now()-storeStart).count();
+        fprintf(stderr,"NEOGEO_SPRITE_STORE mode=direct milliseconds=%lld\n",static_cast<long long>(elapsed));
+    } else {
+        // Bound temporary cache pressure while the source buffer is still resident.
+        constexpr size_t chunkBytes = 512 * 1024;
+        for (size_t offset = 0; offset < bytes;) {
+            const size_t length = std::min(chunkBytes, bytes - offset);
+            size_t written = 0;
+            while (written < length) {
+                const auto count = write(fd, source + offset + written, length - written);
+                if (count < 0 && errno == EINTR)
+                    continue;
+                if (count <= 0) {
+                    fprintf(stderr,"NEOGEO_SPRITE_STORE_WRITE_FAILURE %d\n",errno);
+                    close(fd);
+                    return nullptr;
+                }
+                written += count;
+            }
+            if (fdatasync(fd)) {
+                fprintf(stderr,"NEOGEO_SPRITE_STORE_SYNC_FAILURE %d\n",errno);
+                close(fd);
+                return nullptr;
+            }
+            posix_fadvise(fd, offset, length, POSIX_FADV_DONTNEED);
+            offset += length;
+        }
+    }
+    void *mapped = mmap(nullptr, bytes, PROT_READ, MAP_PRIVATE, fd, 0);
+    const int mapError = errno;
+    close(fd);
+    if (mapped == MAP_FAILED) {
+        fprintf(stderr,"NEOGEO_SPRITE_STORE_MAP_FAILURE %d\n",mapError);
+        return nullptr;
+    }
+    spriteStoreMapping = static_cast<uint8_t *>(mapped);
+    spriteStoreBytes = bytes;
+    mappedSprites = true;
+    fprintf(stderr, "NEOGEO_PAGED_DECODED_SPRITES bytes=%zu\n", bytes);
+    return static_cast<uint8_t *>(mapped);
+}
+
+extern "C" bool magicboxNeoFlushBuffer(uint8_t *data, size_t bytes) {
+    int result;
+    do { result = msync(data, bytes, MS_SYNC); } while (result && errno == EINTR);
+    return result == 0;
+}
+
+extern "C" void magicboxNeoUnmapBuffer(uint8_t *data, size_t bytes) {
+    munmap(data, bytes);
+}
+
 int main(int argc, char **argv) {
     std::map<std::string, std::string> arguments;
     for (int i = 1; i + 1 < argc; i += 2) arguments[argv[i]] = argv[i + 1];
@@ -305,6 +469,9 @@ int main(int argc, char **argv) {
         prctl(PR_SET_PDEATHSIG, SIGTERM);
         mbGamePinCPU(1);
         const auto rom = arguments.at("--rom"), path = arguments.at("--shared");
+        const auto gameId = std::filesystem::path(rom).stem();
+        useDirectSpriteStore = gameId == "kof2003" || gameId == "samsho5" || gameId == "kof99";
+        padAxes = gameId == "irrmaze" || gameId == "popbounc";
         const bool fresh = !std::filesystem::exists(path);
         fd = ::open(path.c_str(), O_RDWR | O_CLOEXEC | (fresh ? O_CREAT | O_EXCL : 0), 0600);
         if (fd < 0 || (fresh && ftruncate(fd, sizeof(Shared)))) throw std::runtime_error("Oyun belleği açılamadı.");
@@ -328,41 +495,132 @@ int main(int argc, char **argv) {
         retro_set_input_poll(poll); retro_set_input_state(input); retro_init();
         retro_game_info game{rom.c_str(), nullptr, 0, nullptr};
         if (!retro_load_game(&game)) { retro_deinit(); throw std::runtime_error("ROM seti çekirdekle eşleşmiyor veya gerekli BIOS eksik."); }
+        if (spriteStoreMapping && (gameId == "kof99" || gameId == "kof2003" || gameId == "samsh5sp")) {
+            const auto profile = gameId == "samsh5sp" ? SpriteProfile::SamuraiSpecial :
+                                 gameId == "kof2003" ? SpriteProfile::Kof2003 : SpriteProfile::Kof99;
+            const auto started = std::chrono::steady_clock::now();
+            size_t stored = 0;
+            madvise(spriteStoreMapping,spriteStoreBytes,MADV_SEQUENTIAL);
+            try {
+                stored = compressedSprites.prepare(spriteStoreMapping, spriteStoreBytes, profile);
+            } catch (const std::bad_alloc &) {
+                // The read-only HDD mapping remains available.
+            }
+            madvise(spriteStoreMapping,spriteStoreBytes,stored ? MADV_DONTNEED : MADV_NORMAL);
+            const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now()-started).count();
+            fprintf(stderr,"NEOGEO_COMPRESSED_SPRITES bytes=%zu milliseconds=%lld\n",
+                    stored,static_cast<long long>(elapsed));
+        }
         retro_system_av_info av{}; retro_get_system_av_info(&av);
         if (av.timing.fps < 1 || av.timing.fps > 120) throw std::runtime_error("Geçersiz oyun zamanlaması.");
         shared->fps1000.store(av.timing.fps * 1000);
         shared->aspect1000.store((av.geometry.aspect_ratio > 0 ? av.geometry.aspect_ratio : 4.0 / 3.0) * 1000);
         audio = std::make_unique<Audio>();
-        audio->start(av.timing.sample_rate);
+        const bool pagedSprites = mappedSprites;
+        const bool extraAudioPrefill = gameId == "neodrift" || gameId == "kof99" || gameId == "zedblade";
+        const unsigned audioPrefill = pagedSprites ? 16 : extraAudioPrefill ? 12 : 8;
+        frameAudio.clear();
+        audio->start(av.timing.sample_rate, av.timing.fps, audioPrefill);
+        if (pagedSprites)
+            fprintf(stderr, "NEOGEO_ALSA_PREFILL periods=16\n");
+        else if (extraAudioPrefill)
+            fprintf(stderr, "NEOGEO_ALSA_PREFILL periods=12\n");
         if(shared->audioError.load())throw std::runtime_error("Oyun ses aygıtı başlatılamadı.");
         mbSetPresentLease(std::stoi(arguments.at("--present-fd")),std::stoul(arguments.at("--lease-offset")),std::stoul(arguments.at("--lease-bytes")));
-        directDisplay=std::make_unique<MBAsyncDisplay>();
-        if (std::filesystem::is_directory("/dev/input")) findPads();
+        const bool rasterTimeline = gameId == "wh1" ||
+            gameId == "galaxyfg" ||
+            gameId == "zedblade" ||
+            gameId == "strhoop" ||
+            gameId == "wh2j" ||
+            gameId == "karnovr" ||
+            gameId == "neodrift" ||
+            gameId == "ridhero" ||
+            gameId == "sengoku2" ||
+            gameId == "wh2" ||
+            gameId == "neocup98";
+        const bool parallelDrawing = pagedSprites || rasterTimeline ||
+            gameId == "aof2" ||
+            gameId == "breakers" ||
+            gameId == "fightfev" ||
+            gameId == "kabukikl" ||
+            gameId == "kof95" ||
+            gameId == "lastbld2" ||
+            gameId == "maglord" ||
+            gameId == "mslugx" ||
+            gameId == "ninjamas" || gameId == "mslug" || gameId == "pspikes2" ||
+            gameId == "gowcaizr" ||
+            gameId == "miexchng" ||
+            gameId == "twinspri" ||
+            gameId == "ragnagrd" ||
+            gameId == "tophuntr" ||
+            gameId == "overtop" ||
+            gameId == "bangbead" ||
+            gameId == "mutnat" ||
+            gameId == "kof94" ||
+            gameId == "aodk" ||
+            gameId == "whp";
+        const bool deferred = gameId == "breakrev" || parallelDrawing;
+        if (deferred) {
+            pthread_attr_t attributes{};
+            int status = pthread_attr_init(&attributes);
+            if (status)
+                throw std::system_error(status, std::generic_category(), "Initialize Neo Geo display thread attributes");
+            status = pthread_attr_setstacksize(&attributes, 1024 * 1024);
+            if (!status)
+                status = pthread_setattr_default_np(&attributes);
+            pthread_attr_destroy(&attributes);
+            if (status)
+                throw std::system_error(status, std::generic_category(), "Set Neo Geo display thread stack");
+        }
+        const bool pacedDrawing = pagedSprites || rasterTimeline;
+        directDisplay=std::make_unique<MBAsyncDisplay>(pacedDrawing?av.timing.fps:0);
+        if (pagedSprites) fprintf(stderr,"NEOGEO_DISPLAY_PACED readiness=3 capacity=4\n");
+        if (deferred) {
+            if (parallelDrawing) {
+                MBNeo::startOwned(renderOwned, gameId == "pspikes2", rasterTimeline);
+                fprintf(stderr,"NEOGEO_RGB565_OWNED_FIFO\n");
+            } else MBNeo::start(renderVideo);
+            fprintf(stderr,"NEOGEO_DRAW_PIPELINE capacity=2\n");
+        }
+        pads.poll();
         shared->ready.store(1);
 
         auto start = Clock::now(), next = start;
         const auto period = std::chrono::nanoseconds(static_cast<long long>(1000000000.0 / av.timing.fps));
         while (!interrupted && !shared->stop.load()) {
-            if (shared->paused.load()) { directDisplay->sync(); audio->pause(true); std::this_thread::sleep_for(std::chrono::milliseconds(10)); next = Clock::now(); continue; }
+            if (shared->paused.load()) { poll(); MBNeo::wait(); directDisplay->sync(); audio->pause(true); std::this_thread::sleep_for(std::chrono::milliseconds(10)); next = Clock::now(); continue; }
+            const auto workBegin=Clock::now();
             audio->pause(false); audio->status();
             const auto beforeVideo=shared->videoFrames.load();
-            retro_run();
+            frameAudio.clear();retro_run();
+            audio->frameClock(frameAudio.size()/2,std::chrono::duration<double>(Clock::now()-workBegin).count());
+            if(!frameAudio.empty())audio->samples(frameAudio.data(),frameAudio.size()/2);
             if(shared->audioError.load())throw std::runtime_error("Oyun ses aygıtı hata verdi.");
-            if(shared->videoFrames.load()!=beforeVideo+1)throw std::runtime_error("Core frame was skipped or duplicated");
+            const bool submitted = deferred
+                ? MBNeo::published() == shared->frames.load() + 1
+                : shared->videoFrames.load() == beforeVideo + 1;
+            if (!submitted)
+                throw std::runtime_error("Core frame was skipped or duplicated");
             shared->frames.fetch_add(1);
             shared->durationMs.store(std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - start).count());
             next += period;
-            if (Clock::now() < next) std::this_thread::sleep_until(next);
-            else if (Clock::now() - next > std::chrono::seconds(1)) next = Clock::now();
+            if (!pacedDrawing) {
+                if (Clock::now() < next) std::this_thread::sleep_until(next);
+                else if (Clock::now() - next > std::chrono::seconds(1)) next = Clock::now();
+            }
         }
+        MBNeo::wait();
         directDisplay->sync();
+        MBNeo::stop();
         fprintf(stderr,"GAME_FIFO_DRAINED frames=%u video=%u\n",shared->frames.load(),shared->videoFrames.load());
         retro_unload_game(); retro_deinit(); result = 0;
     } catch (const std::exception &error) {
         fprintf(stderr, "%s\n", error.what());
         if (shared) std::snprintf(shared->error, sizeof(shared->error), "%s", error.what());
     }
-    for (const auto &pad : pads) ::close(pad.fd);
+    MBNeo::stop();
+    pads.close();
     directDisplay.reset();audio.reset(); if (library) dlclose(library);
     if (shared) { shared->exited.store(result + 1); munmap(shared, sizeof(Shared)); }
     if (fd >= 0) ::close(fd);

@@ -1,0 +1,57 @@
+[
+  {
+    "core": "amiga",
+    "url": "https://github.com/angree/sf2000-uae-amiga-emulator.git",
+    "revision": "49c7d1bf88fb75ed13da598d835ebf90e3e4f116",
+    "archive_sha256": "e3d07c5ce36823e47ebd49682a22f867a43395c5cba75bca01eef64eada5aa43",
+    "bytes": 1470561
+  },
+  {
+    "core": "c64",
+    "url": "https://github.com/libretro/frodo-libretro.git",
+    "revision": "891d20102a8894dd4fce73fb8bd2f623483fd05f",
+    "archive_sha256": "20a21462dad933b905d54ef3e98b37cf2a4f0a9d1f96423578bebf5dfa0f67b1",
+    "bytes": 594693
+  },
+  {
+    "core": "snes",
+    "url": "https://github.com/libretro/snes9x2005.git",
+    "revision": "a79dfe9047e7fec58808aefe48ad2bf499c7af11",
+    "archive_sha256": "ed988a94a83ac67c2f8afa89dd7d444e61dc2f47ab9e4c75d8c90a46ce779975",
+    "bytes": 318427
+  },
+  {
+    "core": "snes2010",
+    "url": "https://github.com/libretro/snes9x2010.git",
+    "revision": "82904a95e9bab2c3e63395e4b9ece8fdca8b785d",
+    "archive_sha256": "bf41252ffe1cada7d83134da78ce3ed35729da5d266bf9f891ab423992dd2c00",
+    "bytes": 1347589
+  },
+  {
+    "core": "megadrive",
+    "url": "https://github.com/notaz/picodrive.git",
+    "revision": "26ecb2b6358fefba24e3d68b9eb2efba7f10d5ee",
+    "archive_sha256": "ff6c2aca4c4e276ed9ac0866d4d1f828418587171ddbfa782ea9e1c327fb59f4",
+    "bytes": 2020294,
+    "components": [
+      {
+        "path": "pico/sound/emu2413",
+        "url": "https://github.com/digital-sound-antiques/emu2413.git",
+        "revision": "a2dfc20ff507e4fd075cd325620bcea655e2c1f7",
+        "archive_sha256": "bd816079cfbf13c56a260c095d6b8e260c2f877e5b13f50d4e570b96e8b92830"
+      },
+      {
+        "path": "platform/common/dr_libs",
+        "url": "https://github.com/mackron/dr_libs.git",
+        "revision": "dd762b861ecadf5ddd5fb03e9ca1db6707b54fbb",
+        "archive_sha256": "8f0be8a4aa27cd4ddaba41acbb845b1641964f2cc2f5a5f7b4b72f73368c1c12"
+      },
+      {
+        "path": "platform/libpicofe",
+        "url": "https://github.com/irixxxx/libpicofe.git",
+        "revision": "c3031dbfda557f7058756583b329b59ea92a72dc",
+        "archive_sha256": "f9035150f99682bb2e3e876fb01284c375f1bd04c5cf9f4b52c3fcad076785ff"
+      }
+    ]
+  }
+]

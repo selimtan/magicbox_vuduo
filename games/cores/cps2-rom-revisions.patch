@@ -1,0 +1,192 @@
+--- a/src/burn/burn.h
++++ b/src/burn/burn.h
+@@ -253,6 +253,11 @@
+ char* BurnDrvGetTextA(UINT32 i);
+ 
+ INT32 BurnDrvGetZipName(char** pszName, UINT32 i);
++struct MagicBoxCps2RomRevision {
++	UINT32 index, old_length, old_crc, length, crc;
++};
++void MagicBoxCps2SetRomRevision(const struct MagicBoxCps2RomRevision *roms, UINT32 count);
++INT32 MagicBoxCps2SetExternalKey(const UINT8 *key);
+ INT32 BurnDrvGetRomInfo(struct BurnRomInfo *pri, UINT32 i);
+ INT32 BurnDrvGetRomName(char** pszName, UINT32 i, INT32 nAka);
+ INT32 BurnDrvGetInputInfo(struct BurnInputInfo* pii, UINT32 i);
+--- a/src/burn/burn.c
++++ b/src/burn/burn.c
+@@ -387,9 +387,29 @@
+ 	return BurnGetZipName(pszName, i);											// Forward to general function
+ }
+ 
+-INT32 BurnDrvGetRomInfo(struct BurnRomInfo* pri, UINT32 i)		// Forward to drivers function
+-{
+-	return pDriver[nBurnDrvActive]->GetRomInfo(pri, i);
++static const struct MagicBoxCps2RomRevision *magicbox_cps2_roms;
++static UINT32 magicbox_cps2_rom_count;
++
++void MagicBoxCps2SetRomRevision(const struct MagicBoxCps2RomRevision *roms, UINT32 count)
++{
++	magicbox_cps2_roms = roms;
++	magicbox_cps2_rom_count = count;
++}
++
++INT32 BurnDrvGetRomInfo(struct BurnRomInfo* pri, UINT32 i)
++{
++	INT32 result = pDriver[nBurnDrvActive]->GetRomInfo(pri, i);
++	UINT32 index;
++	if (result || !pri) return result;
++	for (index = 0; index < magicbox_cps2_rom_count; ++index) {
++		const struct MagicBoxCps2RomRevision *rom = &magicbox_cps2_roms[index];
++		if (rom->index == i && rom->old_length == pri->nLen && rom->old_crc == pri->nCrc) {
++			pri->nLen = rom->length;
++			pri->nCrc = rom->crc;
++			break;
++		}
++	}
++	return result;
+ }
+ 
+ INT32 BurnDrvGetRomName(char** pszName, UINT32 i, INT32 nAka)		// Forward to drivers function
+--- a/src/burn/drv/capcom/cps2_crpt.c
++++ b/src/burn/drv/capcom/cps2_crpt.c
+@@ -1008,11 +1008,40 @@
+ 
+ 
+ 
++static UINT32 magicbox_key[2];
++static UINT32 magicbox_key_end;
++
++// Decode a standard 20-byte CPS2 key record. Format follows the FBNeo/MAME
++// CPS2 decryption implementation by Andreas Naive, Nicola Salmoria et al.
++INT32 MagicBoxCps2SetExternalKey(const UINT8 *key)
++{
++	UINT16 words[10] = { 0 };
++	UINT32 bit;
++	magicbox_key_end = 0;
++	if (!key) return 1;
++	for (bit = 0; bit < 160; ++bit) {
++		const UINT32 source = (317 - bit) % 160;
++		const UINT32 value = (key[source / 8] >> (7 - source % 8)) & 1;
++		words[bit / 16] |= value << (15 - bit % 16);
++	}
++	if (words[9] == 0xffff) return 0;
++	magicbox_key[0] = ((UINT32)words[0] << 16) | words[1];
++	magicbox_key[1] = ((UINT32)words[2] << 16) | words[3];
++	magicbox_key_end = (((~(UINT32)words[9]) & 0x3ff) + 1) << 14;
++	return 1;
++}
++
+ #if 1
+ void cps2_decrypt_game_data()
+ {
+ 	const char *gamename = BurnDrvGetTextA(DRV_NAME);
+ 	const struct game_keys *k = &keys_table[0];
++
++	if (magicbox_key_end) {
++		nCpsCodeLen = magicbox_key_end < (UINT32)nCpsRomLen ? magicbox_key_end : nCpsRomLen;
++		cps2_decrypt(magicbox_key, nCpsCodeLen);
++		return;
++	}
+ 
+ 	while (k->name)
+ 	{
+--- a/src/burner/libretro/libretro.cpp
++++ b/src/burner/libretro/libretro.cpp
+@@ -352,9 +352,85 @@
+    return 0;
+ }
+ 
++// Alternate ROM metadata from FBNeo 782fecec0731f7dfaa966c98b4327a4a4ae6a4a6.
++static const MagicBoxCps2RomRevision revisions_1944[] = {
++   { 0, 0x80000, 0x9693cf8f, 0x80000, 0x7544b926 },
++   { 2, 0x80000, 0xea813eb7, 0x80000, 0xd78d31d3 },
++};
++static const MagicBoxCps2RomRevision revisions_19xx[] = {
++   { 0, 0x80000, 0x05955268, 0x80000, 0x9bf9d9b1 },
++   { 1, 0x80000, 0x3111ab7f, 0x80000, 0x9aa46476 },
++   { 2, 0x80000, 0x38df4a63, 0x80000, 0xa04a2c5e },
++   { 3, 0x80000, 0x5c7e60d3, 0x80000, 0xf0a81c33 },
++};
++static const MagicBoxCps2RomRevision revisions_avsp[] = {
++   { 8, 0x200000, 0xebba093e, 0x100000, 0x39933b1e },
++   { 9, 0x200000, 0xfb228297, 0x100000, 0x85412860 },
++   { 10, 0x200000, 0x34fb7232, 0x100000, 0x2e2beb06 },
++   { 11, 0x200000, 0xf90baa21, 0x100000, 0xe4798d1a },
++};
++static const MagicBoxCps2RomRevision revisions_spf2t[] = {
++   { 0, 0x80000, 0x346e62ef, 0x80000, 0x2af51954 },
++};
++static const MagicBoxCps2RomRevision revisions_ssf2[] = {
++   { 0, 0x80000, 0xa597745d, 0x80000, 0xaf654792 },
++   { 3, 0x80000, 0x70d470c5, 0x80000, 0x1c8e44a8 },
++   { 13, 0x20000, 0xeb247e8c, 0x20000, 0x71fcdfc9 },
++};
++
++struct MagicBoxCps2RomSet {
++   const char *game;
++   UINT32 key_crc;
++   const MagicBoxCps2RomRevision *roms;
++   UINT32 count;
++};
++
++static const MagicBoxCps2RomSet magicbox_cps2_sets[] = {
++   { "1944", 0x5f22140e, revisions_1944, sizeof(revisions_1944) / sizeof(*revisions_1944) },
++   { "19xx", 0x6f5d6406, revisions_19xx, sizeof(revisions_19xx) / sizeof(*revisions_19xx) },
++   { "avsp", 0xe69fa35b, revisions_avsp, sizeof(revisions_avsp) / sizeof(*revisions_avsp) },
++   { "spf2t", 0x4c4dc7e3, revisions_spf2t, sizeof(revisions_spf2t) / sizeof(*revisions_spf2t) },
++   { "ssf2", 0xe469ccbb, revisions_ssf2, sizeof(revisions_ssf2) / sizeof(*revisions_ssf2) },
++};
++
++static void select_cps2_rom_revision(const ZipEntry *files, unsigned count)
++{
++   const char *game = BurnDrvGetTextA(DRV_NAME);
++   for (const auto &set : magicbox_cps2_sets)
++   {
++      if (strcmp(game, set.game) != 0) continue;
++      bool legacy = true;
++      for (UINT32 i = 0; i < set.count; ++i)
++      {
++         const auto &rom = set.roms[i];
++         const int old_index = find_rom_by_crc(rom.old_crc, files, count);
++         if (old_index < 0 || files[old_index].nLen != rom.old_length) legacy = false;
++         const int modern_index = find_rom_by_crc(rom.crc, files, count);
++         if (modern_index < 0 || files[modern_index].nLen != rom.length) return;
++      }
++      if (legacy) return;
++
++      UINT8 key[20];
++      const int key_index = find_rom_by_crc(set.key_crc, files, count);
++      INT32 read = 0;
++      if (key_index < 0 || files[key_index].nLen != sizeof(key) ||
++          ZipLoadFile(key, sizeof(key), &read, key_index) != 0 ||
++          read != sizeof(key) || !MagicBoxCps2SetExternalKey(key)) return;
++
++      MagicBoxCps2SetRomRevision(set.roms, set.count);
++      for (unsigned i = 0; i < g_rom_count; ++i)
++         BurnDrvGetRomInfo(&g_find_list[i].ri, i);
++      if (log_cb)
++         log_cb(RETRO_LOG_INFO, "[FBA] CPS2 alternate ROM revision: %s\n", game);
++      return;
++   }
++}
++
+ // This code is very confusing. The original code is even more confusing :(
+ static bool open_archive(void)
+ {
++   MagicBoxCps2SetRomRevision(NULL, 0);
++   MagicBoxCps2SetExternalKey(NULL);
+    memset(g_find_list, 0, sizeof(g_find_list));
+ 
+    // FBA wants some roms ... Figure out how many.
+@@ -403,8 +479,10 @@
+       }
+ 
+       ZipEntry *list = NULL;
+-      INT32 count;
++      INT32 count = 0;
+       ZipGetList(&list, &count);
++      if (z == 0 && list && count > 0)
++         select_cps2_rom_revision(list, count);
+ 
+       // Try to map the ROMs FBA wants to ROMs we find inside our pretty archives ...
+       for (unsigned i = 0; i < g_rom_count; i++)

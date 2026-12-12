@@ -1,0 +1,48 @@
+--- a/src/burn/drv/neogeo/d_neogeo.cpp
++++ b/src/burn/drv/neogeo/d_neogeo.cpp
+@@ -15058,3 +15058,27 @@
+ 	NeoInit, NeoExit, NeoFrame, NeoRender, NeoScan, &NeoRecalcPalette,
+ 	0x1000,	304, 224, 4, 3
+ };
++
++
++// 240p Test Suite 1.0 by Artemio Urbina and Dasutin.
++static struct BurnRomInfo test240pRomDesc[] = {
++	{ "2501-p1.p1", 0x100000, 0x69196380, 1 | BRF_ESS | BRF_PRG },
++	{ "2501-s1.s1", 0x020000, 0x5023f1ee, 2 | BRF_GRA },
++	{ "2501-c1.c1", 0x100000, 0x1df22c5b, 3 | BRF_GRA },
++	{ "2501-c2.c2", 0x100000, 0x68fbb87d, 3 | BRF_GRA },
++	{ "2501-m1.m1", 0x010000, 0x25058131, 4 | BRF_ESS | BRF_PRG },
++	{ "2501-v1.v1", 0x080000, 0x74730639, 5 | BRF_SND },
++};
++
++STDROMPICKEXT(test240p, test240p, neogeo)
++STD_ROM_FN(test240p)
++
++struct BurnDriver BurnDrvtest240p = {
++	"test240p", NULL, "neogeo", NULL, "2023",
++	"240p Test Suite (v1.0)\0", NULL, "Artemio", "Neo Geo",
++	NULL, NULL, NULL, NULL,
++	BDF_GAME_WORKING | BDF_HOMEBREW, 2, HARDWARE_SNK_NEOGEO, GBF_MISC, 0,
++	NULL, test240pRomInfo, test240pRomName, NULL, NULL, neogeoInputInfo, neogeoDIPInfo,
++	NeoInit, NeoExit, NeoFrame, NeoRender, NeoScan, &NeoRecalcPalette,
++	0x1000, 304, 224, 4, 3
++};
+--- a/src/dep/generated/driverlist_neogeo.h
++++ b/src/dep/generated/driverlist_neogeo.h
+@@ -5,6 +5,7 @@
+ DRV		BurnDrvbb2020;
+ DRV		BurnDrvbba2020;
+ DRV		BurnDrvbbh2020;
++DRV		BurnDrvtest240p;
+ DRV		BurnDrv3Countb;
+ DRV		BurnDrv4play;
+ DRV		BurnDrvsonicwi2;
+@@ -329,6 +330,7 @@
+ 	&BurnDrvbb2020,				// 2020 Super Baseball (set 1)
+ 	&BurnDrvbba2020,			// 2020 Super Baseball (set 2)
+ 	&BurnDrvbbh2020,			// 2020 Super Baseball (set 3)
++	&BurnDrvtest240p,			// 240p Test Suite (v1.0)
+ 	&BurnDrv3Countb,			// 3 Count Bout / Fire Suplex (NGM-043)(NGH-043)
+ 	&BurnDrv4play,				// 4 player input test
+ 	&BurnDrvsonicwi2,			// Aero Fighters 2 / Sonic Wings 2

@@ -1,0 +1,6 @@
+# Game fingerprint  preparation frames  C64 port  First Start key  Playing Start key  [frame pad-mask]...
+# Only input-waiting game screens are used; trainer options stay disabled.
+# Key 0 sends no keyboard key. Optional ram=KiB, firstpad=mask and playpad=mask configure native Start.
+5496659aa4d63d75e4db0c5688363e26cc1ce3d037dba18513446d8fb7fe0f3b 2800 0 27 32
+887b44f4204bb2ae70fa5fcfc1cba7db114cfb7e5cc2e286831d4fdb2dfbcfb1 4000 1 282 282 1100 8 1120 0 2000 8 2010 0 2100 4 2110 0 2200 32 2205 0 2220 32 2225 0 2240 32 2245 0 2260 32 2265 0 2280 32 2285 0 2320 2 2330 0
+99c257b0bcc37bd18f2ff0f21b9c179a1f50c13d5e30bbc73c93ee88e1d74a47 7200 0 0 0 ram=1536 firstpad=1 playpad=64 7000 1 7010 0

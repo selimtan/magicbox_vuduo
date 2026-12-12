@@ -145,6 +145,10 @@ void gFBDC::exec(const gOpcode *o)
 	case gOpcode::flush:
 		fb->blit();
 		break;
+	case gOpcode::previewFrame:
+		gDC::exec(o);
+		fb->blit();
+		break;
 	default:
 		gDC::exec(o);
 		break;

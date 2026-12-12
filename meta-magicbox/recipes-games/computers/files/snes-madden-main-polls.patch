@@ -1,0 +1,118 @@
+--- a/source/cpuops.c
++++ b/source/cpuops.c
+@@ -4385,6 +4385,61 @@
+    return true;
+ }
+ 
++unsigned mbMaddenPollPairs, mbMaddenDispatches;
++
++static INLINE void mbMaddenRamPoll(uint8_t *start, bool compare)
++{
++   const int32_t firstCycle = CPU.Cycles;
++   if (compare)
++   {
++      MB_DRACULA_OP(OpC5M0);
++      if (!mbDraculaCanContinue()) return;
++      MB_DRACULA_OP(OpF0);
++   }
++   else
++   {
++      MB_DRACULA_OP(OpA5M0);
++      if (!mbDraculaCanContinue()) return;
++      MB_DRACULA_OP(OpD0);
++   }
++
++   /* Sound catchup runs before any following opcode. The repeated bus reads
++    * are ordinary WRAM and stay within one HBlank/HDMA interval. */
++   const unsigned address = (ICPU.Registers.D.W + start[1]) & 0xffff;
++   const int32_t pairCycles = CPU.Cycles - firstCycle;
++   if (CPU.PC != start || Settings.Shutdown || CPU.Flags || address >= 0x1fff ||
++       Memory.Map[address >> MEMMAP_SHIFT] != Memory.RAM ||
++       Memory.Map[(address + 1) >> MEMMAP_SHIFT] != Memory.RAM ||
++       pairCycles <= 0 || CPU.Cycles >= CPU.NextEvent)
++      return;
++
++   const unsigned pairs = (CPU.NextEvent - CPU.Cycles - 1) / pairCycles;
++   CPU.Cycles += pairs * pairCycles;
++   mbMaddenPollPairs += pairs;
++}
++
++static INLINE void mbMaddenMenu(void)
++{
++   ++mbMaddenDispatches;
++   MB_DRACULA_OP(OpA6X0);
++   if (!mbDraculaCanContinue()) return;
++   MB_DRACULA_OP(OpBDM0);
++   if (!mbDraculaCanContinue()) return;
++   MB_DRACULA_OP(Op85M0);
++   if (!mbDraculaCanContinue()) return;
++   MB_DRACULA_OP(Op6C);
++}
++
++static INLINE void mbMaddenMenuReturn(uint8_t *start)
++{
++   ++mbMaddenDispatches;
++   MB_DRACULA_OP(OpA5M0);
++   if (!mbDraculaCanContinue()) return;
++   MB_DRACULA_OP(OpF0);
++   if (CPU.PC == start + 4 && mbDraculaCanContinue())
++      MB_DRACULA_OP(Op60);
++}
++
+ #undef MB_DRACULA_OP
+ 
+ #include "cpuexec.c"
+--- a/source/cpuexec.c
++++ b/source/cpuexec.c
+@@ -324,6 +324,20 @@
+       {0xe25, {0xcd, 0x40, 0x21, 0xd0, 0xfb}, PollCompareNotEqual},
+       {0xb03, {0xcd, 0x40, 0x21, 0xd0, 0xfb}, PollCompareNotEqual},
+    };
++   uint8_t *const madden93_compare = Memory.ROM + 0xf8358;
++   uint8_t *const madden93_load = Memory.ROM + 0xe6b4;
++   uint8_t *const madden_menu = Memory.ROM + 0x72;
++   uint8_t *const madden_menu_return = Memory.ROM + 0x361;
++   static const uint8_t compare_loop[] = {0xc5, 0x00, 0xf0, 0xfc, 0x6b};
++   static const uint8_t load_loop[] = {0xa5, 0x04, 0xd0, 0xfc, 0x6b};
++   static const uint8_t menu_loop[] = {0xa6, 0x34, 0xbd, 0x7c, 0x80, 0x85, 0x36, 0x6c, 0x36, 0x00};
++   static const uint8_t menu_return[] = {0xa5, 0x9a, 0xf0, 0x01, 0x60};
++   const bool madden93 = Memory.CalculatedSize >= 0xf8358 + sizeof(compare_loop) &&
++      !memcmp(madden93_compare, compare_loop, sizeof(compare_loop)) &&
++      !memcmp(madden93_load, load_loop, sizeof(load_loop));
++   const bool madden = Memory.CalculatedSize >= 0x361 + sizeof(menu_return) &&
++      !memcmp(madden_menu, menu_loop, sizeof(menu_loop)) &&
++      !memcmp(madden_menu_return, menu_return, sizeof(menu_return));
+    struct { uint8_t *start; enum MBPollingOperation op; } active[3];
+    unsigned active_count = 0;
+    unsigned index;
+@@ -393,6 +407,13 @@
+             mbDraculaIdle();
+          else if (dracula && ICPU.S9xOpcodes == S9xOpcodesM0X0 && CPU.PC == countdown)
+             mbDraculaCountdown(countdown);
++         else if (madden93 && ICPU.S9xOpcodes == S9xOpcodesM0X0 &&
++                  (CPU.PC == madden93_compare || CPU.PC == madden93_load))
++            mbMaddenRamPoll(CPU.PC, CPU.PC == madden93_compare);
++         else if (madden && ICPU.S9xOpcodes == S9xOpcodesM0X0 && CPU.PC == madden_menu)
++            mbMaddenMenu();
++         else if (madden && ICPU.S9xOpcodes == S9xOpcodesM0X0 && CPU.PC == madden_menu_return)
++            mbMaddenMenuReturn(madden_menu_return);
+          else
+          {
+             unsigned index = 0;
+--- a/libretro.c
++++ b/libretro.c
+@@ -473,12 +473,14 @@
+ extern unsigned mbDraculaDispatches;
+ extern unsigned mbArcadePollDispatches;
+ extern uint64_t mbMainWaitInstructions;
++extern unsigned mbMaddenPollPairs, mbMaddenDispatches;
+ 
+ void retro_deinit(void)
+ {
+    fprintf(stderr, "SNES_DRACULA_DISPATCHES %u\n", mbDraculaDispatches);
+    fprintf(stderr, "SNES_ARCADE_POLL_DISPATCHES %u\n", mbArcadePollDispatches);
+    fprintf(stderr, "SNES_MAIN_WAI_INSTRUCTIONS %llu\n", (unsigned long long)mbMainWaitInstructions);
++   fprintf(stderr, "SNES_MADDEN_POLL_PAIRS %u dispatches=%u\n", mbMaddenPollPairs, mbMaddenDispatches);
+    mbFinishRaster();
+    mbReportFixedPalette();
+    if (Settings.SPC7110)

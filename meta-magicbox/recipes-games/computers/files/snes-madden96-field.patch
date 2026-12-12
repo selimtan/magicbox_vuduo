@@ -1,0 +1,572 @@
+--- a/source/gfx.c
++++ b/source/gfx.c
+@@ -372,10 +372,53 @@
+    IPPU.DirectColourMapsNeedRebuild = false;
+ }
+ 
++static uint16_t mbMode7FixedColours[240];
++static uint8_t mbMode7FixedValid[240];
++static unsigned mbMode7FixedWrites;
++static bool mbMaddenField;
++
++bool mbDeferMode7FixedColour(void)
++{
++   if (!mbMaddenField || PPU.BGMode != 7 || PPU.ForcedBlanking || !IPPU.RenderThisFrame ||
++       Memory.FillRAM[0x2130] != 0 || Memory.FillRAM[0x2131] != 1 ||
++       (Memory.FillRAM[0x2133] & 8) || IPPU.Interlace || IPPU.DoubleHeightPixels ||
++       IPPU.DoubleWidthPixels || IPPU.HalfWidthPixels)
++      return false;
++
++   unsigned end = MIN(IPPU.CurrentLine, PPU.ScreenHeight);
++   if (IPPU.PreviousLine < 0 || IPPU.CurrentLine <= IPPU.PreviousLine ||
++       end > sizeof(mbMode7FixedValid) || IPPU.PreviousLine >= (int32_t)end)
++      return false;
++
++   const uint16_t colour = BUILD_PIXEL(IPPU.XB[PPU.FixedColourRed], IPPU.XB[PPU.FixedColourGreen],
++                                      IPPU.XB[PPU.FixedColourBlue]);
++   unsigned y = end;
++   while (y > (unsigned)IPPU.PreviousLine && !mbMode7FixedValid[y - 1])
++   {
++      --y;
++      mbMode7FixedValid[y] = true;
++      mbMode7FixedColours[y] = colour;
++   }
++   if (IPPU.OBJChanged)
++      S9xSetupOBJ();
++   PPU.RangeTimeOver |= GFX.OBJLines[end - 1].RTOFlags;
++   ++mbMode7FixedWrites;
++   return true;
++}
++
++unsigned mbMode7FixedWriteCount(void)
++{
++   return mbMode7FixedWrites;
++}
++
+ void S9xStartScreenRefresh(void)
+ {
+    if (IPPU.RenderThisFrame)
+    {
++      mbMaddenField = !Settings.PAL && Memory.CalculatedSize == 0x180000 &&
++                      !memcmp(Memory.ROMName, "Madden NFL 96", 13);
++      if (mbMaddenField)
++         memset(mbMode7FixedValid, 0, sizeof(mbMode7FixedValid));
+       IPPU.PreviousLine = IPPU.CurrentLine = 0;
+ 
+       if (PPU.BGMode == 5 || PPU.BGMode == 6)
+@@ -2017,7 +2060,33 @@
+    }
+ }
+ 
+-#define RENDER_BACKGROUND_MODE7(TYPE,FUNC) \
++enum { MBMode7PaletteSlots = 64 };
++static uint16_t mbMode7SourcePalette[256];
++static uint16_t mbMode7BlendPalettes[MBMode7PaletteSlots][256];
++static uint16_t mbMode7BlendKeys[MBMode7PaletteSlots];
++static uint8_t mbMode7BlendValid[MBMode7PaletteSlots];
++unsigned mbMode7MainPaletteBuilds;
++
++static const uint16_t *mbMode7BlendPalette(const uint16_t *colours, uint16_t fixed)
++{
++   if (memcmp(mbMode7SourcePalette, colours, sizeof(mbMode7SourcePalette)))
++   {
++      memcpy(mbMode7SourcePalette, colours, sizeof(mbMode7SourcePalette));
++      memset(mbMode7BlendValid, 0, sizeof(mbMode7BlendValid));
++   }
++   const unsigned index = ((fixed >> 10) ^ (fixed >> 4) ^ fixed) & (MBMode7PaletteSlots - 1);
++   if (!mbMode7BlendValid[index] || mbMode7BlendKeys[index] != fixed)
++   {
++      for (unsigned i = 0; i < 256; ++i)
++         mbMode7BlendPalettes[index][i] = COLOR_ADD(colours[i], fixed);
++      mbMode7BlendKeys[index] = fixed;
++      mbMode7BlendValid[index] = 1;
++      ++mbMode7MainPaletteBuilds;
++   }
++   return mbMode7BlendPalettes[index];
++}
++
++#define RENDER_BACKGROUND_MODE7(TYPE,FUNC,LOOKUP) \
+     uint32_t clip; \
+     int32_t aa, cc; \
+     int32_t dir; \
+@@ -2040,6 +2109,8 @@
+     ScreenColors = DirectColourMaps [0]; \
+     } \
+ \
++    const bool allowFixedLookup = (LOOKUP) && mbMaddenField && !GFX.r2130 && GFX.r2131 == 1 && \
++                                  !IPPU.Clip[1].Count[5]; \
+     ClipCount = GFX.pCurrentClip->Count [bg]; \
+ \
+     if (!ClipCount) \
+@@ -2051,6 +2122,10 @@
+ \
+     for (Line = GFX.StartY; Line <= GFX.EndY; Line++, Screen += GFX.Pitch, Depth += GFX.PPL, l++) \
+     { \
++        const uint16_t fixedColour = mbMaddenField && Line < 240 && mbMode7FixedValid[Line] ? mbMode7FixedColours[Line] : GFX.FixedColour; \
++        (void)fixedColour; \
++        const uint16_t *fixedLookup = allowFixedLookup ? mbMode7BlendPalette(ScreenColors, fixedColour) : NULL; \
++        (void)fixedLookup; \
+     int32_t yy; \
+     int32_t BB,DD; \
+ \
+@@ -2106,7 +2181,52 @@
+        AA = l->MatrixA * xx; \
+        CC = l->MatrixC * xx; \
+ \
+-       if (!PPU.Mode7Repeat) \
++       const int32_t y = (CC + DD) >> 8; \
++       const int32_t xFirst = (AA + BB) >> 8; \
++       const int32_t xLast = (AA + BB + (int32_t)(Right - Left - 1) * aa) >> 8; \
++       const bool inBounds = ((unsigned)(y | xFirst | xLast) < 1024); \
++       if (!cc && (!PPU.Mode7Repeat || (PPU.Mode7Repeat == 3 && inBounds))) \
++       { \
++          const unsigned Y = ((CC + DD) >> 8) & 0x3ff; \
++          const uint8_t *map = Memory.VRAM + ((Y & ~7u) << 5); \
++          const uint8_t *row = VRAM1 + ((Y & 7) << 4); \
++          const uint8_t *tile = row; \
++          unsigned cached = 128; \
++          for (int32_t x = startx; x != endx; x += dir, AA += aa, ++p, ++d) \
++          { \
++             const unsigned X = ((AA + BB) >> 8) & 0x3ff; \
++             const unsigned next = X >> 3; \
++             if (next != cached) \
++             { \
++                cached = next; \
++                tile = row + ((unsigned)map[next << 1] << 7); \
++             } \
++             const unsigned b = tile[(X & 7) << 1]; \
++             GFX.Z1 = Mode7Depths[(b & GFX.Mode7PriorityMask) >> 7]; \
++             if (GFX.Z1 > *d && (b & GFX.Mode7Mask)) \
++             { \
++                *p = (FUNC); \
++                *d = GFX.Z1; \
++             } \
++          } \
++       } \
++       else if (!cc && PPU.Mode7Repeat == 3 && \
++                ((unsigned)y >= 1024 || (xFirst < 0 && xLast < 0) || \
++                 (xFirst >= 1024 && xLast >= 1024))) \
++       { \
++          const uint8_t *tile = VRAM1 + (((yy + CentreY) & 7) << 4); \
++          for (int32_t x = startx; x != endx; x += dir, ++p, ++d) \
++          { \
++             const unsigned b = tile[((x + HOffset) & 7) << 1]; \
++             GFX.Z1 = Mode7Depths[(b & GFX.Mode7PriorityMask) >> 7]; \
++             if (GFX.Z1 > *d && (b & GFX.Mode7Mask)) \
++             { \
++                *p = (FUNC); \
++                *d = GFX.Z1; \
++             } \
++          } \
++       } \
++       else if (!PPU.Mode7Repeat) \
+        { \
+       int32_t x; \
+       for (x = startx; x != endx; x += dir, AA += aa, CC += cc, p++, d++) \
+@@ -2165,32 +2285,32 @@
+ 
+ static void DrawBGMode7Background(uint8_t* Screen, int32_t bg)
+ {
+-   RENDER_BACKGROUND_MODE7(uint8_t, (uint8_t) (b & GFX.Mode7Mask))
++   RENDER_BACKGROUND_MODE7(uint8_t, (uint8_t) (b & GFX.Mode7Mask), 0)
+ }
+ 
+ static void DrawBGMode7Background16(uint8_t* Screen, int32_t bg)
+ {
+-   RENDER_BACKGROUND_MODE7(uint16_t, ScreenColors [b & GFX.Mode7Mask]);
++   RENDER_BACKGROUND_MODE7(uint16_t, ScreenColors [b & GFX.Mode7Mask], 0);
+ }
+ 
+ static void DrawBGMode7Background16Add(uint8_t * Screen, int32_t bg)
+ {
+-   RENDER_BACKGROUND_MODE7(uint16_t, *(d + GFX.DepthDelta) ? (*(d + GFX.DepthDelta) != 1 ? COLOR_ADD(ScreenColors[b & GFX.Mode7Mask], p[GFX.Delta]) : COLOR_ADD(ScreenColors[b & GFX.Mode7Mask], GFX.FixedColour)) : ScreenColors[b & GFX.Mode7Mask]);
++   RENDER_BACKGROUND_MODE7(uint16_t, fixedLookup ? fixedLookup[b & GFX.Mode7Mask] : (*(d + GFX.DepthDelta) ? (*(d + GFX.DepthDelta) != 1 ? COLOR_ADD(ScreenColors[b & GFX.Mode7Mask], p[GFX.Delta]) : COLOR_ADD(ScreenColors[b & GFX.Mode7Mask], fixedColour)) : ScreenColors[b & GFX.Mode7Mask]), 1);
+ }
+ 
+ static void DrawBGMode7Background16Add1_2(uint8_t * Screen, int32_t bg)
+ {
+-   RENDER_BACKGROUND_MODE7(uint16_t, *(d + GFX.DepthDelta) ? (*(d + GFX.DepthDelta) != 1 ? COLOR_ADD1_2(ScreenColors[b & GFX.Mode7Mask], p[GFX.Delta]) : COLOR_ADD(ScreenColors[b & GFX.Mode7Mask], GFX.FixedColour)) : ScreenColors[b & GFX.Mode7Mask]);
++   RENDER_BACKGROUND_MODE7(uint16_t, *(d + GFX.DepthDelta) ? (*(d + GFX.DepthDelta) != 1 ? COLOR_ADD1_2(ScreenColors[b & GFX.Mode7Mask], p[GFX.Delta]) : COLOR_ADD(ScreenColors[b & GFX.Mode7Mask], fixedColour)) : ScreenColors[b & GFX.Mode7Mask], 0);
+ }
+ 
+ static void DrawBGMode7Background16Sub(uint8_t * Screen, int32_t bg)
+ {
+-   RENDER_BACKGROUND_MODE7(uint16_t, *(d + GFX.DepthDelta) ? (*(d + GFX.DepthDelta) != 1 ? COLOR_SUB(ScreenColors[b & GFX.Mode7Mask], p[GFX.Delta]) : COLOR_SUB(ScreenColors[b & GFX.Mode7Mask], GFX.FixedColour)) : ScreenColors[b & GFX.Mode7Mask]);
++   RENDER_BACKGROUND_MODE7(uint16_t, *(d + GFX.DepthDelta) ? (*(d + GFX.DepthDelta) != 1 ? COLOR_SUB(ScreenColors[b & GFX.Mode7Mask], p[GFX.Delta]) : COLOR_SUB(ScreenColors[b & GFX.Mode7Mask], fixedColour)) : ScreenColors[b & GFX.Mode7Mask], 0);
+ }
+ 
+ static void DrawBGMode7Background16Sub1_2(uint8_t * Screen, int32_t bg)
+ {
+-   RENDER_BACKGROUND_MODE7(uint16_t, *(d + GFX.DepthDelta) ? (*(d + GFX.DepthDelta) != 1 ? COLOR_SUB1_2(ScreenColors[b & GFX.Mode7Mask], p[GFX.Delta]) : COLOR_SUB(ScreenColors[b & GFX.Mode7Mask], GFX.FixedColour)) : ScreenColors[b & GFX.Mode7Mask]);
++   RENDER_BACKGROUND_MODE7(uint16_t, *(d + GFX.DepthDelta) ? (*(d + GFX.DepthDelta) != 1 ? COLOR_SUB1_2(ScreenColors[b & GFX.Mode7Mask], p[GFX.Delta]) : COLOR_SUB(ScreenColors[b & GFX.Mode7Mask], fixedColour)) : ScreenColors[b & GFX.Mode7Mask], 0);
+ }
+ 
+ #define RENDER_BACKGROUND_MODE7_i(TYPE,FUNC,COLORFUNC) \
+@@ -2233,6 +2353,8 @@
+     \
+     for (Line = GFX.StartY; Line <= GFX.EndY; Line++, Screen += GFX.Pitch, Depth += GFX.PPL, l++) \
+     { \
++        const uint16_t fixedColour = mbMaddenField && Line < 240 && mbMode7FixedValid[Line] ? mbMode7FixedColours[Line] : GFX.FixedColour; \
++        (void)fixedColour; \
+         bool simpleCase = false; \
+         int32_t BB; \
+         int32_t DD; \
+@@ -2597,22 +2719,22 @@
+ 
+ static void DrawBGMode7Background16Add_i(uint8_t* Screen, int32_t bg)
+ {
+-   RENDER_BACKGROUND_MODE7_i(uint16_t, *(d + GFX.DepthDelta) ? (*(d + GFX.DepthDelta) != 1 ? (COLOR_ADD(theColor, p[GFX.Delta])) : (COLOR_ADD(theColor, GFX.FixedColour))) : theColor, (ScreenColors[b & GFX.Mode7Mask]));
++   RENDER_BACKGROUND_MODE7_i(uint16_t, *(d + GFX.DepthDelta) ? (*(d + GFX.DepthDelta) != 1 ? (COLOR_ADD(theColor, p[GFX.Delta])) : (COLOR_ADD(theColor, fixedColour))) : theColor, (ScreenColors[b & GFX.Mode7Mask]));
+ }
+ 
+ static void DrawBGMode7Background16Add1_2_i(uint8_t* Screen, int32_t bg)
+ {
+-   RENDER_BACKGROUND_MODE7_i(uint16_t, *(d + GFX.DepthDelta) ? (*(d + GFX.DepthDelta) != 1 ? COLOR_ADD1_2(theColor, p[GFX.Delta]) : COLOR_ADD(theColor, GFX.FixedColour)) : theColor, (ScreenColors[b & GFX.Mode7Mask]));
++   RENDER_BACKGROUND_MODE7_i(uint16_t, *(d + GFX.DepthDelta) ? (*(d + GFX.DepthDelta) != 1 ? COLOR_ADD1_2(theColor, p[GFX.Delta]) : COLOR_ADD(theColor, fixedColour)) : theColor, (ScreenColors[b & GFX.Mode7Mask]));
+ }
+ 
+ static void DrawBGMode7Background16Sub_i(uint8_t* Screen, int32_t bg)
+ {
+-   RENDER_BACKGROUND_MODE7_i(uint16_t, *(d + GFX.DepthDelta) ? (*(d + GFX.DepthDelta) != 1 ? COLOR_SUB(theColor, p[GFX.Delta]) : COLOR_SUB(theColor, GFX.FixedColour)) : theColor, (ScreenColors[b & GFX.Mode7Mask]));
++   RENDER_BACKGROUND_MODE7_i(uint16_t, *(d + GFX.DepthDelta) ? (*(d + GFX.DepthDelta) != 1 ? COLOR_SUB(theColor, p[GFX.Delta]) : COLOR_SUB(theColor, fixedColour)) : theColor, (ScreenColors[b & GFX.Mode7Mask]));
+ }
+ 
+ static void DrawBGMode7Background16Sub1_2_i(uint8_t* Screen, int32_t bg)
+ {
+-   RENDER_BACKGROUND_MODE7_i(uint16_t, *(d + GFX.DepthDelta) ? (*(d + GFX.DepthDelta) != 1 ? COLOR_SUB1_2(theColor, p[GFX.Delta]) : COLOR_SUB(theColor, GFX.FixedColour)) : theColor, (ScreenColors[b & GFX.Mode7Mask]));
++   RENDER_BACKGROUND_MODE7_i(uint16_t, *(d + GFX.DepthDelta) ? (*(d + GFX.DepthDelta) != 1 ? COLOR_SUB1_2(theColor, p[GFX.Delta]) : COLOR_SUB(theColor, fixedColour)) : theColor, (ScreenColors[b & GFX.Mode7Mask]));
+ }
+ 
+ static void RenderScreen(uint8_t* Screen, bool sub, bool force_no_add, uint8_t D)
+@@ -2788,7 +2910,18 @@
+    }
+ }
+ 
++bool mbCopyMode7FixedLines(uint16_t *colours, uint8_t *valid)
++{
++   if (!mbMaddenField || PPU.BGMode != 7)
++      return false;
++   memcpy(colours, mbMode7FixedColours, sizeof(mbMode7FixedColours));
++   memcpy(valid, mbMode7FixedValid, sizeof(mbMode7FixedValid));
++   return true;
++}
++
+ bool mbQueueRaster(void);
++extern uint32_t mbRasterFrameTicket;
++void mbWaitRasterTicket(uint32_t ticket);
+ void mbWaitRaster(void);
+ 
+ static void draw_raster_lines(void)
+@@ -3336,7 +3469,12 @@
+    /* XXX: Check ForceBlank? Or anything else? */
+    PPU.RangeTimeOver |= GFX.OBJLines[GFX.EndY].RTOFlags;
+ 
+-   if (!mbRasterFinalBand || !mbRasterDeferredFrame || !mbQueueRaster())
++   if (!mbRasterDeferredFrame ||
++       (!mbRasterFinalBand && !(mbMaddenField && PPU.BGMode == 7)) || !mbQueueRaster())
++   {
++      if (mbRasterDeferredFrame && mbRasterFrameTicket)
++         mbWaitRasterTicket(mbRasterFrameTicket);
+       draw_raster_lines();
++   }
+    IPPU.PreviousLine = IPPU.CurrentLine;
+ }
+--- a/source/magicbox-raster-worker.c
++++ b/source/magicbox-raster-worker.c
+@@ -15,7 +15,7 @@
+ 
+ static SBG raster_bg;
+ static CMemory raster_memory;
+-static SLineMatrixData raster_matrices[240];
++extern SLineMatrixData LineMatrixData[240];
+ static uint8_t raster_mode7_depths[2];
+ static uint16_t raster_direct_colours[8][256];
+ static NormalTileRenderer raster_tile, raster_hires;
+@@ -29,6 +29,10 @@
+    InternalPPU ippu;
+    SSettings settings;
+    SLineData lines[240];
++   SLineMatrixData matrices[240];
++   uint16_t fixedColours[240];
++   uint8_t fixedValid[240];
++   bool hasFixedLines;
+    uint8_t registers[0x2140];
+    uint8_t vram[0x10000] __attribute__((aligned(4)));
+    uint32_t changed, ticket;
+@@ -40,7 +44,7 @@
+ #define IPPU raster_active->ippu
+ #define Memory raster_memory
+ #define LineData raster_active->lines
+-#define LineMatrixData raster_matrices
++#define LineMatrixData raster_active->matrices
+ #define DirectColourMaps raster_direct_colours
+ #define Mode7Depths raster_mode7_depths
+ #define DrawTilePtr raster_tile
+@@ -99,7 +103,6 @@
+ 
+ extern SBG raster_bg;
+ 
+-extern SLineMatrixData LineMatrixData [240];
+ 
+ extern uint8_t  Mode7Depths [2];
+ 
+@@ -2780,7 +2783,33 @@
+    }
+ }
+ 
+-#define RENDER_BACKGROUND_MODE7(TYPE,FUNC) \
++enum { MBMode7PaletteSlots = 64 };
++static uint16_t mbMode7SourcePalette[256];
++static uint16_t mbMode7BlendPalettes[MBMode7PaletteSlots][256];
++static uint16_t mbMode7BlendKeys[MBMode7PaletteSlots];
++static uint8_t mbMode7BlendValid[MBMode7PaletteSlots];
++unsigned mbMode7WorkerPaletteBuilds;
++
++static const uint16_t *mbMode7BlendPalette(const uint16_t *colours, uint16_t fixed)
++{
++   if (memcmp(mbMode7SourcePalette, colours, sizeof(mbMode7SourcePalette)))
++   {
++      memcpy(mbMode7SourcePalette, colours, sizeof(mbMode7SourcePalette));
++      memset(mbMode7BlendValid, 0, sizeof(mbMode7BlendValid));
++   }
++   const unsigned index = ((fixed >> 10) ^ (fixed >> 4) ^ fixed) & (MBMode7PaletteSlots - 1);
++   if (!mbMode7BlendValid[index] || mbMode7BlendKeys[index] != fixed)
++   {
++      for (unsigned i = 0; i < 256; ++i)
++         mbMode7BlendPalettes[index][i] = COLOR_ADD(colours[i], fixed);
++      mbMode7BlendKeys[index] = fixed;
++      mbMode7BlendValid[index] = 1;
++      ++mbMode7WorkerPaletteBuilds;
++   }
++   return mbMode7BlendPalettes[index];
++}
++
++#define RENDER_BACKGROUND_MODE7(TYPE,FUNC,LOOKUP) \
+     uint32_t clip; \
+     int32_t aa, cc; \
+     int32_t dir; \
+@@ -2803,6 +2832,8 @@
+     ScreenColors = DirectColourMaps [0]; \
+     } \
+ \
++    const bool allowFixedLookup = (LOOKUP) && raster_active->hasFixedLines && !GFX.r2130 && GFX.r2131 == 1 && \
++                                  !IPPU.Clip[1].Count[5]; \
+     ClipCount = GFX.pCurrentClip->Count [bg]; \
+ \
+     if (!ClipCount) \
+@@ -2814,6 +2845,10 @@
+ \
+     for (Line = GFX.StartY; Line <= GFX.EndY; Line++, Screen += GFX.Pitch, Depth += GFX.PPL, l++) \
+     { \
++        const uint16_t fixedColour = raster_active->hasFixedLines && Line < 240 && raster_active->fixedValid[Line] ? raster_active->fixedColours[Line] : GFX.FixedColour; \
++        (void)fixedColour; \
++        const uint16_t *fixedLookup = allowFixedLookup ? mbMode7BlendPalette(ScreenColors, fixedColour) : NULL; \
++        (void)fixedLookup; \
+     int32_t yy; \
+     int32_t BB,DD; \
+ \
+@@ -2869,7 +2904,52 @@
+        AA = l->MatrixA * xx; \
+        CC = l->MatrixC * xx; \
+ \
+-       if (!PPU.Mode7Repeat) \
++       const int32_t y = (CC + DD) >> 8; \
++       const int32_t xFirst = (AA + BB) >> 8; \
++       const int32_t xLast = (AA + BB + (int32_t)(Right - Left - 1) * aa) >> 8; \
++       const bool inBounds = ((unsigned)(y | xFirst | xLast) < 1024); \
++       if (!cc && (!PPU.Mode7Repeat || (PPU.Mode7Repeat == 3 && inBounds))) \
++       { \
++          const unsigned Y = ((CC + DD) >> 8) & 0x3ff; \
++          const uint8_t *map = Memory.VRAM + ((Y & ~7u) << 5); \
++          const uint8_t *row = VRAM1 + ((Y & 7) << 4); \
++          const uint8_t *tile = row; \
++          unsigned cached = 128; \
++          for (int32_t x = startx; x != endx; x += dir, AA += aa, ++p, ++d) \
++          { \
++             const unsigned X = ((AA + BB) >> 8) & 0x3ff; \
++             const unsigned next = X >> 3; \
++             if (next != cached) \
++             { \
++                cached = next; \
++                tile = row + ((unsigned)map[next << 1] << 7); \
++             } \
++             const unsigned b = tile[(X & 7) << 1]; \
++             GFX.Z1 = Mode7Depths[(b & GFX.Mode7PriorityMask) >> 7]; \
++             if (GFX.Z1 > *d && (b & GFX.Mode7Mask)) \
++             { \
++                *p = (FUNC); \
++                *d = GFX.Z1; \
++             } \
++          } \
++       } \
++       else if (!cc && PPU.Mode7Repeat == 3 && \
++                ((unsigned)y >= 1024 || (xFirst < 0 && xLast < 0) || \
++                 (xFirst >= 1024 && xLast >= 1024))) \
++       { \
++          const uint8_t *tile = VRAM1 + (((yy + CentreY) & 7) << 4); \
++          for (int32_t x = startx; x != endx; x += dir, ++p, ++d) \
++          { \
++             const unsigned b = tile[((x + HOffset) & 7) << 1]; \
++             GFX.Z1 = Mode7Depths[(b & GFX.Mode7PriorityMask) >> 7]; \
++             if (GFX.Z1 > *d && (b & GFX.Mode7Mask)) \
++             { \
++                *p = (FUNC); \
++                *d = GFX.Z1; \
++             } \
++          } \
++       } \
++       else if (!PPU.Mode7Repeat) \
+        { \
+       int32_t x; \
+       for (x = startx; x != endx; x += dir, AA += aa, CC += cc, p++, d++) \
+@@ -2928,32 +3008,32 @@
+ 
+ static void DrawBGMode7Background(uint8_t* Screen, int32_t bg)
+ {
+-   RENDER_BACKGROUND_MODE7(uint8_t, (uint8_t) (b & GFX.Mode7Mask))
++   RENDER_BACKGROUND_MODE7(uint8_t, (uint8_t) (b & GFX.Mode7Mask), 0)
+ }
+ 
+ static void DrawBGMode7Background16(uint8_t* Screen, int32_t bg)
+ {
+-   RENDER_BACKGROUND_MODE7(uint16_t, ScreenColors [b & GFX.Mode7Mask]);
++   RENDER_BACKGROUND_MODE7(uint16_t, ScreenColors [b & GFX.Mode7Mask], 0);
+ }
+ 
+ static void DrawBGMode7Background16Add(uint8_t * Screen, int32_t bg)
+ {
+-   RENDER_BACKGROUND_MODE7(uint16_t, *(d + GFX.DepthDelta) ? (*(d + GFX.DepthDelta) != 1 ? COLOR_ADD(ScreenColors[b & GFX.Mode7Mask], p[GFX.Delta]) : COLOR_ADD(ScreenColors[b & GFX.Mode7Mask], GFX.FixedColour)) : ScreenColors[b & GFX.Mode7Mask]);
++   RENDER_BACKGROUND_MODE7(uint16_t, fixedLookup ? fixedLookup[b & GFX.Mode7Mask] : (*(d + GFX.DepthDelta) ? (*(d + GFX.DepthDelta) != 1 ? COLOR_ADD(ScreenColors[b & GFX.Mode7Mask], p[GFX.Delta]) : COLOR_ADD(ScreenColors[b & GFX.Mode7Mask], fixedColour)) : ScreenColors[b & GFX.Mode7Mask]), 1);
+ }
+ 
+ static void DrawBGMode7Background16Add1_2(uint8_t * Screen, int32_t bg)
+ {
+-   RENDER_BACKGROUND_MODE7(uint16_t, *(d + GFX.DepthDelta) ? (*(d + GFX.DepthDelta) != 1 ? COLOR_ADD1_2(ScreenColors[b & GFX.Mode7Mask], p[GFX.Delta]) : COLOR_ADD(ScreenColors[b & GFX.Mode7Mask], GFX.FixedColour)) : ScreenColors[b & GFX.Mode7Mask]);
++   RENDER_BACKGROUND_MODE7(uint16_t, *(d + GFX.DepthDelta) ? (*(d + GFX.DepthDelta) != 1 ? COLOR_ADD1_2(ScreenColors[b & GFX.Mode7Mask], p[GFX.Delta]) : COLOR_ADD(ScreenColors[b & GFX.Mode7Mask], fixedColour)) : ScreenColors[b & GFX.Mode7Mask], 0);
+ }
+ 
+ static void DrawBGMode7Background16Sub(uint8_t * Screen, int32_t bg)
+ {
+-   RENDER_BACKGROUND_MODE7(uint16_t, *(d + GFX.DepthDelta) ? (*(d + GFX.DepthDelta) != 1 ? COLOR_SUB(ScreenColors[b & GFX.Mode7Mask], p[GFX.Delta]) : COLOR_SUB(ScreenColors[b & GFX.Mode7Mask], GFX.FixedColour)) : ScreenColors[b & GFX.Mode7Mask]);
++   RENDER_BACKGROUND_MODE7(uint16_t, *(d + GFX.DepthDelta) ? (*(d + GFX.DepthDelta) != 1 ? COLOR_SUB(ScreenColors[b & GFX.Mode7Mask], p[GFX.Delta]) : COLOR_SUB(ScreenColors[b & GFX.Mode7Mask], fixedColour)) : ScreenColors[b & GFX.Mode7Mask], 0);
+ }
+ 
+ static void DrawBGMode7Background16Sub1_2(uint8_t * Screen, int32_t bg)
+ {
+-   RENDER_BACKGROUND_MODE7(uint16_t, *(d + GFX.DepthDelta) ? (*(d + GFX.DepthDelta) != 1 ? COLOR_SUB1_2(ScreenColors[b & GFX.Mode7Mask], p[GFX.Delta]) : COLOR_SUB(ScreenColors[b & GFX.Mode7Mask], GFX.FixedColour)) : ScreenColors[b & GFX.Mode7Mask]);
++   RENDER_BACKGROUND_MODE7(uint16_t, *(d + GFX.DepthDelta) ? (*(d + GFX.DepthDelta) != 1 ? COLOR_SUB1_2(ScreenColors[b & GFX.Mode7Mask], p[GFX.Delta]) : COLOR_SUB(ScreenColors[b & GFX.Mode7Mask], fixedColour)) : ScreenColors[b & GFX.Mode7Mask], 0);
+ }
+ 
+ #define RENDER_BACKGROUND_MODE7_i(TYPE,FUNC,COLORFUNC) \
+@@ -2996,6 +3076,8 @@
+     \
+     for (Line = GFX.StartY; Line <= GFX.EndY; Line++, Screen += GFX.Pitch, Depth += GFX.PPL, l++) \
+     { \
++        const uint16_t fixedColour = raster_active->hasFixedLines && Line < 240 && raster_active->fixedValid[Line] ? raster_active->fixedColours[Line] : GFX.FixedColour; \
++        (void)fixedColour; \
+         bool simpleCase = false; \
+         int32_t BB; \
+         int32_t DD; \
+@@ -3360,22 +3442,22 @@
+ 
+ static void DrawBGMode7Background16Add_i(uint8_t* Screen, int32_t bg)
+ {
+-   RENDER_BACKGROUND_MODE7_i(uint16_t, *(d + GFX.DepthDelta) ? (*(d + GFX.DepthDelta) != 1 ? (COLOR_ADD(theColor, p[GFX.Delta])) : (COLOR_ADD(theColor, GFX.FixedColour))) : theColor, (ScreenColors[b & GFX.Mode7Mask]));
++   RENDER_BACKGROUND_MODE7_i(uint16_t, *(d + GFX.DepthDelta) ? (*(d + GFX.DepthDelta) != 1 ? (COLOR_ADD(theColor, p[GFX.Delta])) : (COLOR_ADD(theColor, fixedColour))) : theColor, (ScreenColors[b & GFX.Mode7Mask]));
+ }
+ 
+ static void DrawBGMode7Background16Add1_2_i(uint8_t* Screen, int32_t bg)
+ {
+-   RENDER_BACKGROUND_MODE7_i(uint16_t, *(d + GFX.DepthDelta) ? (*(d + GFX.DepthDelta) != 1 ? COLOR_ADD1_2(theColor, p[GFX.Delta]) : COLOR_ADD(theColor, GFX.FixedColour)) : theColor, (ScreenColors[b & GFX.Mode7Mask]));
++   RENDER_BACKGROUND_MODE7_i(uint16_t, *(d + GFX.DepthDelta) ? (*(d + GFX.DepthDelta) != 1 ? COLOR_ADD1_2(theColor, p[GFX.Delta]) : COLOR_ADD(theColor, fixedColour)) : theColor, (ScreenColors[b & GFX.Mode7Mask]));
+ }
+ 
+ static void DrawBGMode7Background16Sub_i(uint8_t* Screen, int32_t bg)
+ {
+-   RENDER_BACKGROUND_MODE7_i(uint16_t, *(d + GFX.DepthDelta) ? (*(d + GFX.DepthDelta) != 1 ? COLOR_SUB(theColor, p[GFX.Delta]) : COLOR_SUB(theColor, GFX.FixedColour)) : theColor, (ScreenColors[b & GFX.Mode7Mask]));
++   RENDER_BACKGROUND_MODE7_i(uint16_t, *(d + GFX.DepthDelta) ? (*(d + GFX.DepthDelta) != 1 ? COLOR_SUB(theColor, p[GFX.Delta]) : COLOR_SUB(theColor, fixedColour)) : theColor, (ScreenColors[b & GFX.Mode7Mask]));
+ }
+ 
+ static void DrawBGMode7Background16Sub1_2_i(uint8_t* Screen, int32_t bg)
+ {
+-   RENDER_BACKGROUND_MODE7_i(uint16_t, *(d + GFX.DepthDelta) ? (*(d + GFX.DepthDelta) != 1 ? COLOR_SUB1_2(theColor, p[GFX.Delta]) : COLOR_SUB(theColor, GFX.FixedColour)) : theColor, (ScreenColors[b & GFX.Mode7Mask]));
++   RENDER_BACKGROUND_MODE7_i(uint16_t, *(d + GFX.DepthDelta) ? (*(d + GFX.DepthDelta) != 1 ? COLOR_SUB1_2(theColor, p[GFX.Delta]) : COLOR_SUB(theColor, fixedColour)) : theColor, (ScreenColors[b & GFX.Mode7Mask]));
+ }
+ 
+ static void RenderScreen(uint8_t* Screen, bool sub, bool force_no_add, uint8_t D)
+@@ -4173,7 +4255,7 @@
+    const SGFX *gfx = &snapshot->gfx;
+    const SPPU *ppu = &snapshot->ppu;
+    const InternalPPU *ippu = &snapshot->ippu;
+-   if (gfx->StartY || gfx->EndY != SNES_HEIGHT - 1 || ppu->ScreenHeight != SNES_HEIGHT ||
++   if (ppu->BGMode == 7 || gfx->StartY || gfx->EndY != SNES_HEIGHT - 1 || ppu->ScreenHeight != SNES_HEIGHT ||
+        ippu->RenderedScreenHeight != SNES_HEIGHT || gfx->Pseudo ||
+        gfx->Pitch != gfx->RealPitch || gfx->Pitch2 != gfx->RealPitch ||
+        gfx->PPL != gfx->RealPitch / 2 || gfx->ZPitch != gfx->RealPitch / 2 ||
+@@ -4307,6 +4389,8 @@
+    return NULL;
+ }
+ 
++extern bool mbCopyMode7FixedLines(uint16_t *colours, uint8_t *valid);
++
+ static void capture_raster_snapshot(unsigned selected)
+ {
+    RasterSnapshot *snapshot = &raster_slots[selected];
+@@ -4341,6 +4425,9 @@
+    snapshot->ippu = IPPU;
+    snapshot->settings = Settings;
+    memcpy(snapshot->lines, LineData, sizeof(snapshot->lines));
++   if (PPU.BGMode == 7)
++      memcpy(snapshot->matrices, LineMatrixData, sizeof(snapshot->matrices));
++   snapshot->hasFixedLines = mbCopyMode7FixedLines(snapshot->fixedColours, snapshot->fixedValid);
+    memcpy(snapshot->registers + 0x212c, Memory.FillRAM + 0x212c, 8);
+    gfx->SubScreen = raster_subscreen + 32;
+    gfx->ZBuffer = raster_depth[0] + 32;
+@@ -4363,7 +4450,7 @@
+ bool mbQueueRaster(void)
+ {
+    unsigned selected;
+-   if (raster_failed || PPU.BGMode > 4 || IPPU.Interlace || IPPU.DoubleHeightPixels ||
++   if (raster_failed || (PPU.BGMode > 4 && PPU.BGMode != 7) || IPPU.Interlace || IPPU.DoubleHeightPixels ||
+        IPPU.DoubleWidthPixels || IPPU.HalfWidthPixels || IPPU.RenderedScreenWidth != 256 ||
+        GFX.StartY >= GFX.EndY || GFX.EndY > 232 || GFX.EndY - GFX.StartY < 7 || PPU.ForcedBlanking)
+       return false;
+--- a/source/ppu.c
++++ b/source/ppu.c
+@@ -143,6 +143,8 @@
+ /* S9xSetPPU()                                                                */
+ /* This function sets a PPU Register to a specific byte                       */
+ /******************************************************************************/
++extern bool mbDeferMode7FixedColour(void);
++
+ void S9xSetPPU(uint8_t Byte, uint16_t Address)
+ {
+    if (Address <= 0x2183)
+@@ -517,7 +519,8 @@
+       case 0x2132:
+          if (Byte != Memory.FillRAM [0x2132])
+          {
+-            FLUSH_REDRAW();
++            if (!mbDeferMode7FixedColour())
++               FLUSH_REDRAW();
+             /* Colour data for fixed colour addition/subtraction */
+             if (Byte & 0x80)
+                PPU.FixedColourBlue = Byte & 0x1f;
+--- a/libretro.c
++++ b/libretro.c
+@@ -474,8 +474,15 @@
+ extern unsigned mbArcadePollDispatches;
+ extern uint64_t mbMainWaitInstructions;
+ 
++#include <stdio.h>
++extern unsigned mbMode7FixedWriteCount(void);
++
++extern unsigned mbMode7MainPaletteBuilds, mbMode7WorkerPaletteBuilds;
++
+ void retro_deinit(void)
+ {
++   fprintf(stderr, "SNES_MODE7_FIXED_PALETTES %u %u\n", mbMode7MainPaletteBuilds, mbMode7WorkerPaletteBuilds);
++   fprintf(stderr, "SNES_MODE7_FIXED_LINES %u\n", mbMode7FixedWriteCount());
+    fprintf(stderr, "SNES_DRACULA_DISPATCHES %u\n", mbDraculaDispatches);
+    fprintf(stderr, "SNES_ARCADE_POLL_DISPATCHES %u\n", mbArcadePollDispatches);
+    fprintf(stderr, "SNES_MAIN_WAI_INSTRUCTIONS %llu\n", (unsigned long long)mbMainWaitInstructions);

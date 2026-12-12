@@ -1,0 +1,179 @@
+Upstream-Status: Inappropriate [product-specific driver selection]
+
+--- a/Makefile.common
++++ b/Makefile.common
+@@ -281,6 +281,28 @@
+ SOUNDS+=PSXSPU@
+ SOUNDS+=ICS2115@
+ 
++ifeq ($(MAGICBOX_CLASSIC_ARCADE),1)
++COREDEFINES += -DMAGICBOX_CLASSIC_ARCADE -DSPLIT_CORE
++PLATCFLAGS += -O3 -ffunction-sections -fdata-sections -mno-shared -mplt
++CPUS := Z80@ S2650@ M68000@ I8051@
++SOUNDS := CUSTOM@ SAMPLES@ ASTROCADE@ NAMCO_15XX@ SN76496@ AY8910@ YM3438@ YM2612@ RF5C68@ MSM5205@ UPD7759@ DAC@ YM2413@ YM2151_ALT@ YM2203@ SEGAPCM@
++SOURCES_C += \
++    $(CORE_DIR)/drivers/astrocde.c \
++    $(CORE_DIR)/drivers/pacman.c \
++    $(CORE_DIR)/machine/astrocde_machine.c \
++    $(CORE_DIR)/sndhrdw/astrocde_sndhrdw.c \
++    $(CORE_DIR)/sndhrdw/gorf.c \
++    $(CORE_DIR)/vidhrdw/astrocde_vidhrdw.c \
++    $(CORE_DIR)/vidhrdw/pacman_vidhrdw.c \
++    $(CORE_DIR)/drivers/system18.c \
++    $(CORE_DIR)/machine/system16_machine.c \
++    $(CORE_DIR)/machine/segaic16.c \
++    $(CORE_DIR)/vidhrdw/system16_vidhrdw.c \
++    $(CORE_DIR)/vidhrdw/sys16spr.c \
++    $(CORE_DIR)/vidhrdw/segaic16.c \
++    $(CORE_DIR)/vidhrdw/segas18.c \
++    $(CORE_DIR)/vidhrdw/segavdp.c
++else
+ SOURCES_C += \
+ 	$(CORE_DIR)/drivers/pacman.c \
+ 	$(CORE_DIR)/machine/mspacman.c \
+@@ -1081,6 +1103,8 @@
+ 
+ 
+ 
++endif # MAGICBOX_CLASSIC_ARCADE
++
+ # List of CPU core (and, for a debug build, disassembler) object files
+ #
+ CPU=$(strip $(findstring ADSP2100@,$(CPUS)))
+@@ -2876,8 +2900,7 @@
+ SOURCES_C += $(LIBRETRO_COMM_DIR)/rthreads/retro_eventcount.c
+ endif
+ 
+-ifeq ($(STATIC_LINKING),1)
+-else
++ifneq ($(STATIC_LINKING):$(filter 1,$(MAGICBOX_CLASSIC_ARCADE)),1:)
+ SOURCES_C += \
+ 	$(LIBRETRO_COMM_DIR)/compat/compat_posix_string.c \
+ 	$(LIBRETRO_COMM_DIR)/compat/compat_snprintf.c \
+--- a/src/driver.c
++++ b/src/driver.c
+@@ -71,6 +71,12 @@
+ };
+ 
+ #else	/* DRIVER_RECURSIVE */
++
++#ifdef MAGICBOX_CLASSIC_ARCADE
++	DRIVER( pacman )
++	DRIVER( wow )
++	DRIVER( mwalk )
++#else
+ 
+ 
+ 	/* "Pacman hardware" games */
+@@ -7000,4 +7006,5 @@
+  DRIVER( puzzlovek ) /* (c) 1994 Para (Korea) */
+  DRIVER( silvmil ) /* (c) 1995 Para */
+ 
++#endif	/* MAGICBOX_CLASSIC_ARCADE */
+ #endif	/* DRIVER_RECURSIVE */
+--- a/src/usrintrf.c
++++ b/src/usrintrf.c
+@@ -2975,6 +2975,7 @@
+ 
+ }
+ 
++#ifndef MAGICBOX_CLASSIC_ARCADE
+ int memcard_menu(struct mame_bitmap *bitmap, int selection)
+ {
+ 	int sel;
+@@ -3089,6 +3090,7 @@
+ 	return sel + 1;
+ }
+ 
++#endif
+ 
+ enum { UI_SWITCH = 0,UI_DEFCODE,UI_CODE,UI_FLUSH_CURRENT_CFG, UI_FLUSH_ALL_CFG, UI_ANALOG,UI_CALIBRATE,
+ 		UI_STATS,UI_GAMEINFO, UI_HISTORY,
+@@ -3170,10 +3172,13 @@
+ 
+ 	menu_item[menu_total] = ui_getstring (UI_cheat); menu_action[menu_total++] = UI_CHEAT;
+ 
++#ifndef MAGICBOX_CLASSIC_ARCADE
+ 	if (options.content_flags[CONTENT_NEOGEO])
+ 	{
+ 		menu_item[menu_total] = ui_getstring (UI_memorycard); menu_action[menu_total++] = UI_MEMCARD;
+ 	}
++
++#endif
+ 
+ #if !defined(SPLIT_CORE) && !defined(WIIU) && !defined(GEKKO) && !defined(__CELLOS_LV2__) && !defined(__SWITCH__) && !defined(PSP) && !defined(VITA) && !defined(__GCW0__) && !defined(__EMSCRIPTEN__) && !defined(_XBOX)
+     /* don't offer to generate_xml_dat on consoles where it can't be used */
+@@ -3234,9 +3239,11 @@
+ 			case UI_CHEAT:
+ 				res = cheat_menu(bitmap, sel >> SEL_BITS);
+ 				break;
++#ifndef MAGICBOX_CLASSIC_ARCADE
+ 			case UI_MEMCARD:
+ 				res = memcard_menu(bitmap, sel >> SEL_BITS);
+ 				break;
++#endif
+ 
+ 		}
+ 
+--- a/src/drivers/segas16b.c
++++ b/src/drivers/segas16b.c
+@@ -462,18 +462,6 @@
+ 			break;
+ 	}
+ 	return standard_io_r(offset, mem_mask);
+-}
+-
+-READ16_HANDLER( segaic16_textram_r ){
+-	return segaic16_textram_0[offset];
+-}
+-
+-READ16_HANDLER( segaic16_tileram_r ){
+-	return segaic16_tileram_0[offset];
+-}
+-
+-READ16_HANDLER( segaic16_spriteram_r ){
+-	return segaic16_spriteram_0[offset];
+ }
+ 
+ static WRITE16_HANDLER( rom_5704_bank_w )
+--- a/src/drivers/system16.c
++++ b/src/drivers/system16.c
+@@ -173,7 +173,6 @@
+ 
+ /***************************************************************************/
+ 
+-int sys16_soundbanktype;
+ 
+ static data16_t coinctrl;
+ 
+--- a/src/machine/system16_machine.c
++++ b/src/machine/system16_machine.c
+@@ -52,6 +52,7 @@
+ }
+ 
+ void (*sys16_custom_irq)(void);
++int sys16_soundbanktype;
+ 
+ 
+ MACHINE_INIT( sys16_onetime ){
+--- a/src/vidhrdw/segaic16.c
++++ b/src/vidhrdw/segaic16.c
+@@ -440,6 +440,18 @@
+ 
+ UINT8 segaic16_display_enable;
+ data16_t *segaic16_tileram_0;
++
++READ16_HANDLER( segaic16_textram_r ){
++	return segaic16_textram_0[offset];
++}
++
++READ16_HANDLER( segaic16_tileram_r ){
++	return segaic16_tileram_0[offset];
++}
++
++READ16_HANDLER( segaic16_spriteram_r ){
++	return segaic16_spriteram_0[offset];
++}
+ data16_t *segaic16_textram_0;
+ data16_t *segaic16_spriteram_0;
+ data16_t *segaic16_spriteram_1;

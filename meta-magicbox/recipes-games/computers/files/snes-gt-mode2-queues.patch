@@ -1,0 +1,31 @@
+--- a/frontend.cpp
++++ b/frontend.cpp
+@@ -432,7 +432,7 @@
+         LOAD(sw_params_set_start_threshold, Frames); LOAD(sw_params_set_avail_min, Frames); LOAD(sw_params, Pair);
+ #undef LOAD
+         void *hardware = nullptr, *software = nullptr;
+-        unsigned periods = 32; unsigned long period = 1024, buffer = 32768; int direction = 0;
++        unsigned periods = 32; unsigned long period = 1280, buffer = 32768; int direction = 0;
+         bool success = hw_params_malloc && hw_params_free && hw_params_any && hw_params_set_access &&
+             hw_params_set_format && hw_params_set_channels && hw_params_set_rate_near && hw_params_set_period_size_near &&
+             hw_params_set_periods_near && hw_params_set_buffer_size_near && hw_params && sw_params_malloc && sw_params_free &&
+@@ -470,7 +470,7 @@
+                 const double target = periodFrames * targetPeriods;
+                 const double depth = shared->queuedAudioFrames.load();
+                 const double limit = trimGain > 0.1
+-                    ? std::clamp(-0.03 - 0.04 * (24.0 - depth / periodFrames) / 6.0, -0.07, -0.03)
++                    ? std::clamp(-0.03 - 0.04 * (29.0 - depth / periodFrames) / 6.0, -0.07, -0.03)
+                     : -0.03;
+                 const double adjustment = std::clamp(trimGain * (depth - target) / target, limit, 0.005);
+                 sourceRate += (trimRate * (1 + adjustment) - sourceRate) * 0.25;
+--- a/magicbox_async_display.h
++++ b/magicbox_async_display.h
+@@ -52,7 +52,7 @@
+ #ifdef MB_ASYNC_RGB565_TRANSFER
+  static constexpr unsigned DeepPrefill=8, DeepPacedCapacity=10;
+  static constexpr unsigned RefillPrefill=12, RefillPacedCapacity=14;
+- static constexpr unsigned StartupPrefill=36, StartupCapacity=38,
++ static constexpr unsigned StartupPrefill=52, StartupCapacity=54,
+                            StartupFrames=720;
+  Slot slots[StartupCapacity];
+ #else

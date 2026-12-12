@@ -1,0 +1,87 @@
+--- a/magicbox_async_display.h
++++ b/magicbox_async_display.h
+@@ -42,11 +42,19 @@
+  const std::chrono::nanoseconds period;
+  const unsigned capacity,prefill;
+  const bool matchAckDeadline;
++ const bool startupReserve;
++ bool startup=true;
++ unsigned currentPrefill() const {return startupReserve&&startup ? StartupPrefill : prefill;}
++ bool canQueue() const {
++  return slots[writeIndex].state==0&&(!startupReserve||startup||queued<RefillPacedCapacity);
++ }
+  unsigned deadlineAdvances=0;
+ #ifdef MB_ASYNC_RGB565_TRANSFER
+  static constexpr unsigned DeepPrefill=8, DeepPacedCapacity=10;
+  static constexpr unsigned RefillPrefill=12, RefillPacedCapacity=14;
+- Slot slots[RefillPacedCapacity];
++ static constexpr unsigned StartupPrefill=20, StartupCapacity=22,
++                           StartupFrames=720;
++ Slot slots[StartupCapacity];
+ #else
+  Slot slots[DefaultPacedCapacity];
+ #endif
+@@ -80,7 +88,7 @@
+     std::unique_lock<std::mutex> lock(mutex);
+ #ifdef MB_ASYNC_PACED_QUEUE
+     changed.wait(lock,[&]{return !error.empty()||(closing&&queued==0)||
+-     (slots[readIndex].state==2&&(!period.count()||closing||draining||!warming||queued>=prefill));});
++     (slots[readIndex].state==2&&(!period.count()||closing||draining||!warming||queued>=currentPrefill()));});
+ #else
+     changed.wait(lock,[&]{return !error.empty()||(closing&&queued==0)||slots[readIndex].state==2;});
+ #endif
+@@ -137,7 +145,11 @@
+     due+=period;
+    }
+ #endif
+-   {std::lock_guard<std::mutex> lock(mutex);slots[selected].state=0;readIndex=(readIndex+1)%capacity;--queued;}
++   {
++    std::lock_guard<std::mutex> lock(mutex);
++    if(s.sequence>=StartupFrames)startup=false;
++    slots[selected].state=0;readIndex=(readIndex+1)%capacity;--queued;
++   }
+    changed.notify_all();
+   }
+  }
+@@ -147,20 +159,20 @@
+ #ifdef MB_ASYNC_RGB565_TRANSFER
+   ,Reserve reserve=Reserve::Standard
+ #endif
+-  ,bool guard=false)
++  ,bool guard=false,bool warm=false)
+ #ifdef MB_ASYNC_SCANLINE_PACING
+   :period(fps>0&&display.scanlines()?static_cast<int64_t>(1000000000.0/fps):0),
+ #else
+   :period(fps>0?static_cast<int64_t>(1000000000.0/fps):0),
+ #endif
+ #ifdef MB_ASYNC_RGB565_TRANSFER
+-   capacity(period.count()?(reserve==Reserve::Refill?RefillPacedCapacity:
++   capacity(period.count()?(reserve==Reserve::Refill?(warm?StartupCapacity:RefillPacedCapacity):
+                            reserve==Reserve::Deep?DeepPacedCapacity:DefaultPacedCapacity):3),
+    prefill(reserve==Reserve::Refill?RefillPrefill:reserve==Reserve::Deep?DeepPrefill:DefaultPrefill),
+ #else
+    capacity(period.count()?DefaultPacedCapacity:3),prefill(DefaultPrefill),
+ #endif
+-   matchAckDeadline(guard),worker([this]{loop();}){}
++   matchAckDeadline(guard),startupReserve(warm),worker([this]{loop();}){}
+ #else
+  MBAsyncDisplay():worker([this]{loop();}){}
+ #endif
+@@ -176,7 +188,7 @@
+    std::unique_lock<std::mutex> lock(mutex);
+    // Every accepted frame owns its slot until consumed in FIFO order.
+    // A full queue blocks the producer; ready frames are never overwritten.
+-   changed.wait(lock,[&]{return closing||!error.empty()||slots[writeIndex].state==0;});
++   changed.wait(lock,[&]{return closing||!error.empty()||canQueue();});
+    if(!error.empty())throw std::runtime_error(error);
+    if(closing)return false;
+    selected=writeIndex;writeIndex=(writeIndex+1)%capacity;++queued;
+@@ -206,7 +218,7 @@
+      pitch>(available-prefix)/h)throw std::runtime_error("Invalid owned RGB565 frame");
+   {
+    std::unique_lock<std::mutex> lock(mutex);
+-   changed.wait(lock,[&]{return closing||!error.empty()||slots[writeIndex].state==0;});
++   changed.wait(lock,[&]{return closing||!error.empty()||canQueue();});
+    if(!error.empty())throw std::runtime_error(error);
+    if(closing)return false;
+    auto &slot=slots[writeIndex];

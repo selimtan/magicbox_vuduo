@@ -1,0 +1,27 @@
+Subject: [PATCH] Bind arcade action numbers to Magic Box controller positions
+
+Upstream-Status: Inappropriate [Magic Box button policy]
+
+--- a/src/burner/libretro/libretro.cpp
++++ b/src/burner/libretro/libretro.cpp
+@@ -1,5 +1,6 @@
+ #include "libretro.h"
+ #include "burner.h"
++#include "../../../arcade-buttons.h"
+ 
+ #include <stdio.h>
+ #include <vector>
+@@ -2279,6 +2280,13 @@
+ 		if (strlen(szn) > 3 && szn[0] == 'P' && szn[2] == ' ')
+ 			offset_player_x = 3;
+ 		char* description = szn + offset_player_x;
++
++		const unsigned action = MagicBoxArcade::actionNumber(szi);
++		if (pgi->nType == BIT_DIGITAL && action && strncmp(description, "Volume", 6) != 0)
++		{
++			bButtonMapped = false;
++			return GameInpDigital2RetroInpKey(pgi, nPlayer, MagicBoxArcade::ActionButtons[action - 1], description);
++		}
+ 
+ 		bButtonMapped = false;
+ 		//GameInpSpecialOne(pgi, nPlayer, szi, szn, description);

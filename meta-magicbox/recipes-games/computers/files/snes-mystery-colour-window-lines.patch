@@ -1,0 +1,282 @@
+--- a/source/gfx.c
++++ b/source/gfx.c
+@@ -372,10 +372,66 @@
+    IPPU.DirectColourMapsNeedRebuild = false;
+ }
+ 
++#include "magicbox-window-line.h"
++
++static MBWindowLine mbMysteryWindows[240];
++static unsigned mbMysteryWindowStart, mbMysteryWindowEnd, mbMysteryWindowWrites;
++static bool mbMysteryCircle;
++
++static bool mbMysteryWindowActive(void)
++{
++   const uint8_t *io = Memory.FillRAM;
++   return mbMysteryCircle && PPU.BGMode == 1 && !PPU.ForcedBlanking &&
++          io[0x212c] == 0x1f && io[0x212d] == 0 && io[0x212e] == 0 && io[0x212f] == 0 &&
++          io[0x2130] == 0x10 && io[0x2131] == 0x41 && !(io[0x2133] & 8) &&
++          !IPPU.Interlace && !IPPU.DoubleHeightPixels && !IPPU.DoubleWidthPixels && !IPPU.HalfWidthPixels;
++}
++
++bool mbDeferMysteryColourWindow(void)
++{
++   if (!mbMysteryWindowActive() || !IPPU.RenderThisFrame || IPPU.PreviousLine < 0 ||
++       IPPU.CurrentLine <= IPPU.PreviousLine)
++      return false;
++   const unsigned end = MIN(IPPU.CurrentLine, PPU.ScreenHeight);
++   const unsigned first = IPPU.PreviousLine;
++   if (first >= end || end > sizeof(mbMysteryWindows) / sizeof(mbMysteryWindows[0]))
++      return false;
++   if (PPU.RecomputeClipWindows)
++   {
++      ComputeClipWindows();
++      PPU.RecomputeClipWindows = false;
++   }
++   const ClipData *clip = &IPPU.Clip[1];
++   MBWindowLine window = {0};
++   window.count = clip->Count[5];
++   for (unsigned i = 0; i < window.count; ++i)
++   {
++      window.left[i] = clip->Left[i][5];
++      window.right[i] = clip->Right[i][5];
++   }
++   if (first >= mbMysteryWindowEnd)
++      mbMysteryWindowStart = mbMysteryWindowEnd = first;
++   for (unsigned y = mbMysteryWindowEnd; y < end; ++y)
++      mbMysteryWindows[y] = window;
++   mbMysteryWindowEnd = MAX(mbMysteryWindowEnd, end);
++   if (IPPU.OBJChanged)
++      S9xSetupOBJ();
++   PPU.RangeTimeOver |= GFX.OBJLines[end - 1].RTOFlags;
++   ++mbMysteryWindowWrites;
++   return true;
++}
++
++unsigned mbMysteryColourWindowWrites(void)
++{
++   return mbMysteryWindowWrites;
++}
++
+ void S9xStartScreenRefresh(void)
+ {
+    if (IPPU.RenderThisFrame)
+    {
++      mbMysteryCircle = !Settings.PAL && !memcmp(Memory.ROMName, "MYSTERY CIRCLE", 14);
++      mbMysteryWindowStart = mbMysteryWindowEnd = 0;
+       IPPU.PreviousLine = IPPU.CurrentLine = 0;
+ 
+       if (PPU.BGMode == 5 || PPU.BGMode == 6)
+@@ -2788,7 +2844,20 @@
+    }
+ }
+ 
++void mbCopyMysteryWindows(MBWindowLine *rows, unsigned *first, unsigned *end)
++{
++   *first = *end = 0;
++   if (!mbMysteryWindowActive() || mbMysteryWindowStart > (unsigned)GFX.StartY ||
++       mbMysteryWindowEnd <= (unsigned)GFX.StartY)
++      return;
++   *first = GFX.StartY;
++   *end = mbMysteryWindowEnd;
++   memcpy(rows + *first, mbMysteryWindows + *first, (*end - *first) * sizeof(*rows));
++}
++
+ bool mbQueueRaster(void);
++extern uint32_t mbRasterFrameTicket;
++void mbWaitRasterTicket(uint32_t ticket);
+ void mbWaitRaster(void);
+ 
+ static void draw_raster_lines(void)
+@@ -2867,7 +2936,10 @@
+       GFX.r2130 |= 2;
+    }
+ 
+-   if (!PPU.ForcedBlanking && ADD_OR_SUB_ON_ANYTHING && (GFX.r2130 & 0x30) != 0x30 && !((GFX.r2130 & 0x30) == 0x10 && IPPU.Clip[1].Count[5] == 0))
++   const bool windowLines = mbMysteryWindowActive() && mbMysteryWindowStart <= starty && mbMysteryWindowEnd > starty;
++
++   if (!PPU.ForcedBlanking && ADD_OR_SUB_ON_ANYTHING && (GFX.r2130 & 0x30) != 0x30 &&
++       (windowLines || !((GFX.r2130 & 0x30) == 0x10 && IPPU.Clip[1].Count[5] == 0)))
+    {
+       ClipData* pClip;
+ 
+@@ -2877,8 +2949,26 @@
+        * colour as depth 1. */
+       pClip = &IPPU.Clip [1];
+ 
++      if (windowLines)
++      {
++         for (unsigned y = starty; y <= endy; ++y)
++         {
++            uint8_t *sub = GFX.SubZBuffer + y * GFX.ZPitch;
++            memset(GFX.ZBuffer + y * GFX.ZPitch, 0, IPPU.RenderedScreenWidth);
++            memset(sub, 0, IPPU.RenderedScreenWidth);
++            const MBWindowLine *line = y < mbMysteryWindowEnd ? &mbMysteryWindows[y] : NULL;
++            const unsigned count = line ? line->count : pClip->Count[5];
++            for (unsigned i = 0; i < count; ++i)
++            {
++               const unsigned left = line ? line->left[i] : pClip->Left[i][5];
++               const unsigned right = line ? line->right[i] : pClip->Right[i][5];
++               if (right > left)
++                  memset(sub + left, 1, right - left);
++            }
++         }
++      }
+       /* Clear the z-buffer */
+-      if (pClip->Count [5])
++      else if (pClip->Count [5])
+       {
+          /* Colour window enabled. */
+          uint32_t y;
+@@ -3336,7 +3426,12 @@
+    /* XXX: Check ForceBlank? Or anything else? */
+    PPU.RangeTimeOver |= GFX.OBJLines[GFX.EndY].RTOFlags;
+ 
+-   if (!mbRasterFinalBand || !mbRasterDeferredFrame || !mbQueueRaster())
++   if (!mbRasterDeferredFrame ||
++       (!mbRasterFinalBand && !mbMysteryWindowActive()) || !mbQueueRaster())
++   {
++      if (mbRasterDeferredFrame && mbRasterFrameTicket)
++         mbWaitRasterTicket(mbRasterFrameTicket);
+       draw_raster_lines();
++   }
+    IPPU.PreviousLine = IPPU.CurrentLine;
+ }
+--- a/source/ppu.c
++++ b/source/ppu.c
+@@ -143,6 +143,8 @@
+ /* S9xSetPPU()                                                                */
+ /* This function sets a PPU Register to a specific byte                       */
+ /******************************************************************************/
++extern bool mbDeferMysteryColourWindow(void);
++
+ void S9xSetPPU(uint8_t Byte, uint16_t Address)
+ {
+    if (Address <= 0x2183)
+@@ -430,7 +432,8 @@
+       case 0x2126: /* Window 1 left position */
+          if (Byte != Memory.FillRAM [0x2126])
+          {
+-            FLUSH_REDRAW();
++            if (!mbDeferMysteryColourWindow())
++               FLUSH_REDRAW();
+             PPU.Window1Left = Byte;
+             PPU.RecomputeClipWindows = true;
+          }
+@@ -438,7 +441,8 @@
+       case 0x2127: /* Window 1 right position */
+          if (Byte != Memory.FillRAM [0x2127])
+          {
+-            FLUSH_REDRAW();
++            if (!mbDeferMysteryColourWindow())
++               FLUSH_REDRAW();
+             PPU.Window1Right = Byte;
+             PPU.RecomputeClipWindows = true;
+          }
+--- a/source/magicbox-raster-worker.c
++++ b/source/magicbox-raster-worker.c
+@@ -1,3 +1,4 @@
++#include "magicbox-window-line.h"
+ #include "../copyright"
+ 
+ #include "snes9x.h"
+@@ -29,6 +30,8 @@
+    InternalPPU ippu;
+    SSettings settings;
+    SLineData lines[240];
++   MBWindowLine windowRows[240];
++   unsigned windowStart, windowEnd;
+    uint8_t registers[0x2140];
+    uint8_t vram[0x10000] __attribute__((aligned(4)));
+    uint32_t changed, ticket;
+@@ -3627,7 +3630,10 @@
+       GFX.r2130 |= 2;
+    }
+ 
+-   if (!PPU.ForcedBlanking && ADD_OR_SUB_ON_ANYTHING && (GFX.r2130 & 0x30) != 0x30 && !((GFX.r2130 & 0x30) == 0x10 && IPPU.Clip[1].Count[5] == 0))
++   const bool windowLines = true && raster_active->windowStart <= starty && raster_active->windowEnd > starty;
++
++   if (!PPU.ForcedBlanking && ADD_OR_SUB_ON_ANYTHING && (GFX.r2130 & 0x30) != 0x30 &&
++       (windowLines || !((GFX.r2130 & 0x30) == 0x10 && IPPU.Clip[1].Count[5] == 0)))
+    {
+       ClipData* pClip;
+ 
+@@ -3637,8 +3643,26 @@
+        * colour as depth 1. */
+       pClip = &IPPU.Clip [1];
+ 
++      if (windowLines)
++      {
++         for (unsigned y = starty; y <= endy; ++y)
++         {
++            uint8_t *sub = GFX.SubZBuffer + y * GFX.ZPitch;
++            memset(GFX.ZBuffer + y * GFX.ZPitch, 0, IPPU.RenderedScreenWidth);
++            memset(sub, 0, IPPU.RenderedScreenWidth);
++            const MBWindowLine *line = y < raster_active->windowEnd ? &raster_active->windowRows[y] : NULL;
++            const unsigned count = line ? line->count : pClip->Count[5];
++            for (unsigned i = 0; i < count; ++i)
++            {
++               const unsigned left = line ? line->left[i] : pClip->Left[i][5];
++               const unsigned right = line ? line->right[i] : pClip->Right[i][5];
++               if (right > left)
++                  memset(sub + left, 1, right - left);
++            }
++         }
++      }
+       /* Clear the z-buffer */
+-      if (pClip->Count [5])
++      else if (pClip->Count [5])
+       {
+          /* Colour window enabled. */
+          uint32_t y;
+@@ -4173,7 +4197,7 @@
+    const SGFX *gfx = &snapshot->gfx;
+    const SPPU *ppu = &snapshot->ppu;
+    const InternalPPU *ippu = &snapshot->ippu;
+-   if (gfx->StartY || gfx->EndY != SNES_HEIGHT - 1 || ppu->ScreenHeight != SNES_HEIGHT ||
++   if (snapshot->windowEnd || gfx->StartY || gfx->EndY != SNES_HEIGHT - 1 || ppu->ScreenHeight != SNES_HEIGHT ||
+        ippu->RenderedScreenHeight != SNES_HEIGHT || gfx->Pseudo ||
+        gfx->Pitch != gfx->RealPitch || gfx->Pitch2 != gfx->RealPitch ||
+        gfx->PPL != gfx->RealPitch / 2 || gfx->ZPitch != gfx->RealPitch / 2 ||
+@@ -4307,6 +4331,8 @@
+    return NULL;
+ }
+ 
++extern void mbCopyMysteryWindows(MBWindowLine *rows, unsigned *first, unsigned *end);
++
+ static void capture_raster_snapshot(unsigned selected)
+ {
+    RasterSnapshot *snapshot = &raster_slots[selected];
+@@ -4341,6 +4367,7 @@
+    snapshot->ippu = IPPU;
+    snapshot->settings = Settings;
+    memcpy(snapshot->lines, LineData, sizeof(snapshot->lines));
++   mbCopyMysteryWindows(snapshot->windowRows, &snapshot->windowStart, &snapshot->windowEnd);
+    memcpy(snapshot->registers + 0x212c, Memory.FillRAM + 0x212c, 8);
+    gfx->SubScreen = raster_subscreen + 32;
+    gfx->ZBuffer = raster_depth[0] + 32;
+--- a/libretro.c
++++ b/libretro.c
+@@ -473,8 +473,12 @@
+ extern unsigned mbDraculaDispatches;
+ extern unsigned mbArcadePollDispatches;
+ 
++#include <stdio.h>
++extern unsigned mbMysteryColourWindowWrites(void);
++
+ void retro_deinit(void)
+ {
++   fprintf(stderr, "SNES_MYSTERY_WINDOW_LINES %u\n", mbMysteryColourWindowWrites());
+    fprintf(stderr, "SNES_DRACULA_DISPATCHES %u\n", mbDraculaDispatches);
+    fprintf(stderr, "SNES_ARCADE_POLL_DISPATCHES %u\n", mbArcadePollDispatches);
+    mbFinishRaster();
+--- /dev/null
++++ b/source/magicbox-window-line.h
+@@ -0,0 +1,7 @@
++#include <stdint.h>
++
++typedef struct
++{
++   uint16_t left[6], right[6];
++   uint8_t count;
++} MBWindowLine;

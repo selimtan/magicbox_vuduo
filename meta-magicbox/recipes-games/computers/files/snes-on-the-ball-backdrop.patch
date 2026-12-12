@@ -1,0 +1,893 @@
+--- a/source/gfx.c
++++ b/source/gfx.c
+@@ -372,8 +372,24 @@
+    IPPU.DirectColourMapsNeedRebuild = false;
+ }
+ 
++static bool mbFiremenBackdrop;
++static unsigned mbBackdropEnd, mbBackdropWrites;
++static uint16_t mbBackdropColours[240];
++
++void mbSelectBackdropRaster(void)
++{
++   mbFiremenBackdrop = !Settings.PAL && Memory.CalculatedSize == 0x100000 &&
++                       !strncmp(Memory.ROMName, "ON THE BALL", 11);
++}
++
++unsigned mbDeferredBackdropWrites(void)
++{
++   return mbBackdropWrites;
++}
++
+ void S9xStartScreenRefresh(void)
+ {
++   mbBackdropEnd = 0;
+    if (IPPU.RenderThisFrame)
+    {
+       IPPU.PreviousLine = IPPU.CurrentLine = 0;
+@@ -2015,6 +2031,34 @@
+          }
+       }
+    }
++}
++
++static INLINE bool mbMode7ClipAxis(int32_t first, int32_t step, int32_t count,
++                                        int32_t *begin, int32_t *end)
++{
++   const int32_t limit = 1024 * 256;
++   int32_t last = first + (count - 1) * step;
++   if (step < 0)
++   {
++      first = limit - 1 - first;
++      last = limit - 1 - last;
++      step = -step;
++   }
++   if (last < 0 || first >= limit)
++      return false;
++   if (first < 0)
++   {
++      const int32_t firstInside = (-first + step - 1) / step;
++      if (firstInside > *begin)
++         *begin = firstInside;
++   }
++   if (last >= limit)
++   {
++      const int32_t afterLast = (limit - 1 - first) / step + 1;
++      if (afterLast < *end)
++         *end = afterLast;
++   }
++   return *begin < *end;
+ }
+ 
+ #define RENDER_BACKGROUND_MODE7(TYPE,FUNC) \
+@@ -2105,15 +2149,154 @@
+    xx = startx + CLIP_10_BIT_SIGNED(HOffset - CentreX); \
+        AA = l->MatrixA * xx; \
+        CC = l->MatrixC * xx; \
++       unsigned rotationKey = 0xffff; \
++       const uint8_t *rotationTile = VRAM1; \
+ \
+-       if (!PPU.Mode7Repeat) \
++       const int32_t y = (CC + DD) >> 8; \
++       const int32_t xFirst = (AA + BB) >> 8; \
++       const int32_t xLast = (AA + BB + (int32_t)(Right - Left - 1) * aa) >> 8; \
++       const bool inBounds = ((unsigned)(y | xFirst | xLast) < 1024); \
++       if (!cc && (!PPU.Mode7Repeat || inBounds)) \
++       { \
++          const unsigned Y = ((CC + DD) >> 8) & 0x3ff; \
++          const uint8_t *map = Memory.VRAM + ((Y & ~7u) << 5); \
++          const uint8_t *row = VRAM1 + ((Y & 7) << 4); \
++          const uint8_t *tile = row; \
++          unsigned cached = 128; \
++          for (int32_t x = startx; x != endx; x += dir, AA += aa, ++p, ++d) \
++          { \
++             const unsigned X = ((AA + BB) >> 8) & 0x3ff; \
++             const unsigned next = X >> 3; \
++             if (next != cached) \
++             { \
++                cached = next; \
++                tile = row + ((unsigned)map[next << 1] << 7); \
++             } \
++             const unsigned b = tile[(X & 7) << 1]; \
++             GFX.Z1 = Mode7Depths[(b & GFX.Mode7PriorityMask) >> 7]; \
++             if (GFX.Z1 > *d && (b & GFX.Mode7Mask)) \
++             { \
++                *p = (FUNC); \
++                *d = GFX.Z1; \
++             } \
++          } \
++       } \
++       else if (!cc && PPU.Mode7Repeat == 3 && \
++                ((unsigned)y >= 1024 || (xFirst < 0 && xLast < 0) || \
++                 (xFirst >= 1024 && xLast >= 1024))) \
++       { \
++          const uint8_t *tile = VRAM1 + (((yy + CentreY) & 7) << 4); \
++          for (int32_t x = startx; x != endx; x += dir, ++p, ++d) \
++          { \
++             const unsigned b = tile[((x + HOffset) & 7) << 1]; \
++             GFX.Z1 = Mode7Depths[(b & GFX.Mode7PriorityMask) >> 7]; \
++             if (GFX.Z1 > *d && (b & GFX.Mode7Mask)) \
++             { \
++                *p = (FUNC); \
++                *d = GFX.Z1; \
++             } \
++          } \
++       } \
++       else if (!cc && PPU.Mode7Repeat != 3) \
++       { \
++          if ((unsigned)y < 1024) \
++          { \
++             const uint8_t *map = Memory.VRAM + ((y & ~7) << 5); \
++             const uint8_t *row = VRAM1 + ((y & 7) << 4); \
++             const uint8_t *tile = row; \
++             unsigned cached = 128; \
++             for (int32_t x = startx; x != endx; x += dir, AA += aa, ++p, ++d) \
++             { \
++                const unsigned X = (AA + BB) >> 8; \
++                if (X >= 1024) \
++                   continue; \
++                const unsigned next = X >> 3; \
++                if (next != cached) \
++                { \
++                   cached = next; \
++                   tile = row + ((unsigned)map[next << 1] << 7); \
++                } \
++                const unsigned b = tile[(X & 7) << 1]; \
++                GFX.Z1 = Mode7Depths[(b & GFX.Mode7PriorityMask) >> 7]; \
++                if (GFX.Z1 > *d && (b & GFX.Mode7Mask)) \
++                { \
++                   *p = (FUNC); \
++                   *d = GFX.Z1; \
++                } \
++             } \
++          } \
++       } \
++       else if (cc && PPU.Mode7Repeat) \
++       { \
++          const int32_t width = (int32_t)(Right - Left); \
++          const int32_t firstX = AA + BB; \
++          const int32_t firstY = CC + DD; \
++          int32_t begin = 0, end = width; \
++          if (!mbMode7ClipAxis(firstX, aa, width, &begin, &end) || \
++              !mbMode7ClipAxis(firstY, cc, width, &begin, &end)) \
++             begin = end = 0; \
++          TYPE *const firstPixel = p; \
++          uint8_t *const firstDepth = d; \
++          for (unsigned section = 0; section < 3; ++section) \
++          { \
++             const int32_t from = section == 0 ? 0 : (section == 1 ? begin : end); \
++             const int32_t to = section == 0 ? begin : (section == 1 ? end : width); \
++             p = firstPixel + from; \
++             d = firstDepth + from; \
++             if (section == 1) \
++             { \
++                int32_t fx = firstX + from * aa; \
++                int32_t fy = firstY + from * cc; \
++                for (int32_t n = from; n < to; ++n, fx += aa, fy += cc, ++p, ++d) \
++                { \
++                   const unsigned X = (unsigned)fx >> 8; \
++                   const unsigned Y = (unsigned)fy >> 8; \
++                   const unsigned tileKey = ((Y & ~7u) << 5) | ((X >> 2) & ~1u); \
++                   if (tileKey != rotationKey) \
++                   { \
++                      rotationKey = tileKey; \
++                      rotationTile = VRAM1 + ((unsigned)Memory.VRAM[tileKey] << 7); \
++                   } \
++                   const unsigned b = rotationTile[((Y & 7) << 4) | ((X & 7) << 1)]; \
++                   GFX.Z1 = Mode7Depths[(b & GFX.Mode7PriorityMask) >> 7]; \
++                   if (GFX.Z1 > *d && (b & GFX.Mode7Mask)) \
++                   { \
++                      *p = (FUNC); \
++                      *d = GFX.Z1; \
++                   } \
++                } \
++             } \
++             else if (PPU.Mode7Repeat == 3) \
++             { \
++                const uint8_t *tile = VRAM1 + (((yy + CentreY) & 7) << 4); \
++                int32_t x = startx + from * dir + HOffset; \
++                for (int32_t n = from; n < to; ++n, x += dir, ++p, ++d) \
++                { \
++                   const unsigned b = tile[(x & 7) << 1]; \
++                   GFX.Z1 = Mode7Depths[(b & GFX.Mode7PriorityMask) >> 7]; \
++                   if (GFX.Z1 > *d && (b & GFX.Mode7Mask)) \
++                   { \
++                      *p = (FUNC); \
++                      *d = GFX.Z1; \
++                   } \
++                } \
++             } \
++          } \
++       } \
++       else if (!PPU.Mode7Repeat) \
+        { \
+       int32_t x; \
+       for (x = startx; x != endx; x += dir, AA += aa, CC += cc, p++, d++) \
+       { \
+           int32_t X = ((AA + BB) >> 8) & 0x3ff; \
+           int32_t Y = ((CC + DD) >> 8) & 0x3ff; \
+-          uint8_t *TileData = VRAM1 + (Memory.VRAM[((Y & ~7) << 5) + ((X >> 2) & ~1)] << 7); \
++          const unsigned tileKey = ((Y & ~7) << 5) + ((X >> 2) & ~1); \
++         if (tileKey != rotationKey) \
++         { \
++            rotationKey = tileKey; \
++            rotationTile = VRAM1 + ((unsigned)Memory.VRAM[tileKey] << 7); \
++         } \
++         const uint8_t *TileData = rotationTile; \
+           uint32_t b = TileData[((Y & 7) << 4) + ((X & 7) << 1)]; \
+           GFX.Z1 = Mode7Depths [(b & GFX.Mode7PriorityMask) >> 7]; \
+           if (GFX.Z1 > *d && (b & GFX.Mode7Mask) ) \
+@@ -2133,7 +2316,13 @@
+ \
+           if (((X | Y) & ~0x3ff) == 0) \
+           { \
+-         uint8_t *TileData = VRAM1 + (Memory.VRAM[((Y & ~7) << 5) + ((X >> 2) & ~1)] << 7); \
++         const unsigned tileKey = ((Y & ~7) << 5) + ((X >> 2) & ~1); \
++         if (tileKey != rotationKey) \
++         { \
++            rotationKey = tileKey; \
++            rotationTile = VRAM1 + ((unsigned)Memory.VRAM[tileKey] << 7); \
++         } \
++         const uint8_t *TileData = rotationTile; \
+          uint32_t b = TileData[((Y & 7) << 4) + ((X & 7) << 1)]; \
+          GFX.Z1 = Mode7Depths [(b & GFX.Mode7PriorityMask) >> 7]; \
+          if (GFX.Z1 > *d && (b & GFX.Mode7Mask) ) \
+@@ -2749,6 +2938,45 @@
+    }
+ }
+ 
++bool mbDeferBackdropColour(void)
++{
++   unsigned y, end;
++   if (!mbFiremenBackdrop || !mbRasterDeferredFrame || PPU.CGADD || !IPPU.RenderThisFrame ||
++       (PPU.BGMode != 1 && PPU.BGMode != 7) || IPPU.Interlace || IPPU.HalfWidthPixels || IPPU.DoubleWidthPixels ||
++       IPPU.DoubleHeightPixels || IPPU.RenderedScreenWidth != 256 || (Memory.FillRAM[0x2133] & 8))
++      return false;
++
++   end = MIN(IPPU.CurrentLine, PPU.ScreenHeight);
++   if (IPPU.CurrentLine <= IPPU.PreviousLine || end == 0 || end > 233 || IPPU.PreviousLine >= (int32_t)end)
++      return false;
++   if (mbBackdropEnd >= end)
++      return true;
++
++   /* Palette index zero is transparent in the Mode 1 tile and sprite passes.
++    * Retain its backdrop colour for each line before applying the CGRAM write. */
++   if (IPPU.OBJChanged)
++      S9xSetupOBJ();
++   PPU.RangeTimeOver |= GFX.OBJLines[end - 1].RTOFlags;
++   y = MAX(mbBackdropEnd, (unsigned)IPPU.PreviousLine);
++   for (; y < end; ++y)
++      mbBackdropColours[y] = IPPU.ScreenColors[0];
++   mbBackdropEnd = end;
++   ++mbBackdropWrites;
++   return true;
++}
++
++unsigned mbCaptureBackdropLines(uint16_t *colours)
++{
++   if (mbBackdropEnd)
++      memcpy(colours, mbBackdropColours, mbBackdropEnd * sizeof(*colours));
++   return mbBackdropEnd;
++}
++
++static inline uint16_t mbBackdropForLine(unsigned y)
++{
++   return y < mbBackdropEnd ? mbBackdropColours[y] : IPPU.ScreenColors[0];
++}
++
+ static void mbFixedBackdrop(uint32_t first, uint32_t last)
+ {
+    uint16_t colour = IPPU.ScreenColors[0];
+@@ -2789,7 +3017,8 @@
+ }
+ 
+ bool mbQueueRaster(void);
+-void mbWaitRaster(void);
++extern uint32_t mbRasterFrameTicket;
++void mbWaitRasterTicket(uint32_t ticket);
+ 
+ static void draw_raster_lines(void)
+ {
+@@ -2998,7 +3227,7 @@
+          mbPrepareFixedPalette(mode, GFX.FixedColour, banks);
+       }
+       RenderScreen(GFX.Screen, false, false, MAIN_SCREEN_DEPTH);
+-      const bool packed_backdrop = mbUseFixedPalette && !IPPU.Clip[0].Count[5] &&
++      const bool packed_backdrop = !mbBackdropEnd && mbUseFixedPalette && !IPPU.Clip[0].Count[5] &&
+                                    !(((uintptr_t)GFX.Screen | (uintptr_t)GFX.ZBuffer | GFX.Pitch2 | GFX.ZPitch) & 3);
+       mbUseFixedPalette = false;
+ 
+@@ -3007,7 +3236,6 @@
+       else if (SUB_OR_ADD(5))
+       {
+          uint32_t y;
+-         uint32_t back = IPPU.ScreenColors [0];
+          uint32_t Left = 0;
+          uint32_t Right = 256;
+          uint32_t Count;
+@@ -3016,6 +3244,7 @@
+          for (y = starty; y <= endy; y++)
+          {
+             uint32_t b;
++            const uint32_t back = mbBackdropForLine(y);
+             if (!(Count = pClip->Count [5]))
+             {
+                Left = 0;
+@@ -3188,13 +3417,13 @@
+       {
+          uint32_t y;
+          /* Subscreen not being added to back */
+-         uint32_t back = IPPU.ScreenColors [0] | (IPPU.ScreenColors [0] << 16);
+          pClip = &IPPU.Clip [0];
+ 
+          if (pClip->Count [5])
+          {
+             for (y = starty; y <= endy; y++)
+             {
++               const uint16_t back = mbBackdropForLine(y);
+                uint32_t b;
+                for (b = 0; b < pClip->Count [5]; b++)
+                {
+@@ -3219,6 +3448,7 @@
+          {
+             for (y = starty; y <= endy; y++)
+             {
++               const uint16_t back = mbBackdropForLine(y);
+                uint16_t* p = (uint16_t*)(GFX.Screen + y * GFX.Pitch2);
+                uint8_t* d = GFX.ZBuffer + y * GFX.ZPitch;
+                uint8_t* e = d + 256 * x2;
+@@ -3239,16 +3469,12 @@
+       /* 16bit and transparency but currently no transparency effects in
+        * operation. */
+ 
+-      uint32_t back = IPPU.ScreenColors [0] | (IPPU.ScreenColors [0] << 16);
+-
+-      if (PPU.ForcedBlanking)
+-         back = black;
+-
+       if (IPPU.Clip [0].Count[5])
+       {
+          uint32_t y;
+          for (y = starty; y <= endy; y++)
+          {
++            const uint16_t back = PPU.ForcedBlanking ? (uint16_t)black : mbBackdropForLine(y);
+             uint32_t c;
+             uint32_t* p = (uint32_t*)(GFX.Screen + y * GFX.Pitch2);
+             uint32_t* q = (uint32_t*)((uint16_t*) p + IPPU.RenderedScreenWidth);
+@@ -3275,6 +3501,8 @@
+          uint32_t y;
+          for (y = starty; y <= endy; y++)
+          {
++            const uint16_t colour = mbBackdropForLine(y);
++            const uint32_t back = PPU.ForcedBlanking ? black : colour | ((uint32_t)colour << 16);
+             uint32_t* p = (uint32_t*)(GFX.Screen + y * GFX.Pitch2);
+             uint32_t* q = (uint32_t*)((uint16_t*) p + IPPU.RenderedScreenWidth);
+             while (p < q)
+@@ -3336,7 +3564,12 @@
+    /* XXX: Check ForceBlank? Or anything else? */
+    PPU.RangeTimeOver |= GFX.OBJLines[GFX.EndY].RTOFlags;
+ 
+-   if (!mbRasterFinalBand || !mbRasterDeferredFrame || !mbQueueRaster())
++   if (!mbRasterDeferredFrame || !mbQueueRaster())
++   {
++      if (mbRasterDeferredFrame && mbRasterFrameTicket)
++         mbWaitRasterTicket(mbRasterFrameTicket);
+       draw_raster_lines();
++   }
++   mbBackdropEnd = 0;
+    IPPU.PreviousLine = IPPU.CurrentLine;
+ }
+--- a/source/magicbox-raster-worker.c
++++ b/source/magicbox-raster-worker.c
+@@ -15,7 +15,7 @@
+ 
+ static SBG raster_bg;
+ static CMemory raster_memory;
+-static SLineMatrixData raster_matrices[240];
++extern SLineMatrixData LineMatrixData[240];
+ static uint8_t raster_mode7_depths[2];
+ static uint16_t raster_direct_colours[8][256];
+ static NormalTileRenderer raster_tile, raster_hires;
+@@ -29,6 +29,9 @@
+    InternalPPU ippu;
+    SSettings settings;
+    SLineData lines[240];
++   SLineMatrixData matrices[240];
++   uint16_t backdrop[240];
++   unsigned backdropEnd;
+    uint8_t registers[0x2140];
+    uint8_t vram[0x10000] __attribute__((aligned(4)));
+    uint32_t changed, ticket;
+@@ -40,7 +43,7 @@
+ #define IPPU raster_active->ippu
+ #define Memory raster_memory
+ #define LineData raster_active->lines
+-#define LineMatrixData raster_matrices
++#define LineMatrixData raster_active->matrices
+ #define DirectColourMaps raster_direct_colours
+ #define Mode7Depths raster_mode7_depths
+ #define DrawTilePtr raster_tile
+@@ -99,7 +102,6 @@
+ 
+ extern SBG raster_bg;
+ 
+-extern SLineMatrixData LineMatrixData [240];
+ 
+ extern uint8_t  Mode7Depths [2];
+ 
+@@ -2778,6 +2780,34 @@
+          }
+       }
+    }
++}
++
++static INLINE bool mbMode7ClipAxis(int32_t first, int32_t step, int32_t count,
++                                        int32_t *begin, int32_t *end)
++{
++   const int32_t limit = 1024 * 256;
++   int32_t last = first + (count - 1) * step;
++   if (step < 0)
++   {
++      first = limit - 1 - first;
++      last = limit - 1 - last;
++      step = -step;
++   }
++   if (last < 0 || first >= limit)
++      return false;
++   if (first < 0)
++   {
++      const int32_t firstInside = (-first + step - 1) / step;
++      if (firstInside > *begin)
++         *begin = firstInside;
++   }
++   if (last >= limit)
++   {
++      const int32_t afterLast = (limit - 1 - first) / step + 1;
++      if (afterLast < *end)
++         *end = afterLast;
++   }
++   return *begin < *end;
+ }
+ 
+ #define RENDER_BACKGROUND_MODE7(TYPE,FUNC) \
+@@ -2868,15 +2898,154 @@
+    xx = startx + CLIP_10_BIT_SIGNED(HOffset - CentreX); \
+        AA = l->MatrixA * xx; \
+        CC = l->MatrixC * xx; \
++       unsigned rotationKey = 0xffff; \
++       const uint8_t *rotationTile = VRAM1; \
+ \
+-       if (!PPU.Mode7Repeat) \
++       const int32_t y = (CC + DD) >> 8; \
++       const int32_t xFirst = (AA + BB) >> 8; \
++       const int32_t xLast = (AA + BB + (int32_t)(Right - Left - 1) * aa) >> 8; \
++       const bool inBounds = ((unsigned)(y | xFirst | xLast) < 1024); \
++       if (!cc && (!PPU.Mode7Repeat || inBounds)) \
++       { \
++          const unsigned Y = ((CC + DD) >> 8) & 0x3ff; \
++          const uint8_t *map = Memory.VRAM + ((Y & ~7u) << 5); \
++          const uint8_t *row = VRAM1 + ((Y & 7) << 4); \
++          const uint8_t *tile = row; \
++          unsigned cached = 128; \
++          for (int32_t x = startx; x != endx; x += dir, AA += aa, ++p, ++d) \
++          { \
++             const unsigned X = ((AA + BB) >> 8) & 0x3ff; \
++             const unsigned next = X >> 3; \
++             if (next != cached) \
++             { \
++                cached = next; \
++                tile = row + ((unsigned)map[next << 1] << 7); \
++             } \
++             const unsigned b = tile[(X & 7) << 1]; \
++             GFX.Z1 = Mode7Depths[(b & GFX.Mode7PriorityMask) >> 7]; \
++             if (GFX.Z1 > *d && (b & GFX.Mode7Mask)) \
++             { \
++                *p = (FUNC); \
++                *d = GFX.Z1; \
++             } \
++          } \
++       } \
++       else if (!cc && PPU.Mode7Repeat == 3 && \
++                ((unsigned)y >= 1024 || (xFirst < 0 && xLast < 0) || \
++                 (xFirst >= 1024 && xLast >= 1024))) \
++       { \
++          const uint8_t *tile = VRAM1 + (((yy + CentreY) & 7) << 4); \
++          for (int32_t x = startx; x != endx; x += dir, ++p, ++d) \
++          { \
++             const unsigned b = tile[((x + HOffset) & 7) << 1]; \
++             GFX.Z1 = Mode7Depths[(b & GFX.Mode7PriorityMask) >> 7]; \
++             if (GFX.Z1 > *d && (b & GFX.Mode7Mask)) \
++             { \
++                *p = (FUNC); \
++                *d = GFX.Z1; \
++             } \
++          } \
++       } \
++       else if (!cc && PPU.Mode7Repeat != 3) \
++       { \
++          if ((unsigned)y < 1024) \
++          { \
++             const uint8_t *map = Memory.VRAM + ((y & ~7) << 5); \
++             const uint8_t *row = VRAM1 + ((y & 7) << 4); \
++             const uint8_t *tile = row; \
++             unsigned cached = 128; \
++             for (int32_t x = startx; x != endx; x += dir, AA += aa, ++p, ++d) \
++             { \
++                const unsigned X = (AA + BB) >> 8; \
++                if (X >= 1024) \
++                   continue; \
++                const unsigned next = X >> 3; \
++                if (next != cached) \
++                { \
++                   cached = next; \
++                   tile = row + ((unsigned)map[next << 1] << 7); \
++                } \
++                const unsigned b = tile[(X & 7) << 1]; \
++                GFX.Z1 = Mode7Depths[(b & GFX.Mode7PriorityMask) >> 7]; \
++                if (GFX.Z1 > *d && (b & GFX.Mode7Mask)) \
++                { \
++                   *p = (FUNC); \
++                   *d = GFX.Z1; \
++                } \
++             } \
++          } \
++       } \
++       else if (cc && PPU.Mode7Repeat) \
++       { \
++          const int32_t width = (int32_t)(Right - Left); \
++          const int32_t firstX = AA + BB; \
++          const int32_t firstY = CC + DD; \
++          int32_t begin = 0, end = width; \
++          if (!mbMode7ClipAxis(firstX, aa, width, &begin, &end) || \
++              !mbMode7ClipAxis(firstY, cc, width, &begin, &end)) \
++             begin = end = 0; \
++          TYPE *const firstPixel = p; \
++          uint8_t *const firstDepth = d; \
++          for (unsigned section = 0; section < 3; ++section) \
++          { \
++             const int32_t from = section == 0 ? 0 : (section == 1 ? begin : end); \
++             const int32_t to = section == 0 ? begin : (section == 1 ? end : width); \
++             p = firstPixel + from; \
++             d = firstDepth + from; \
++             if (section == 1) \
++             { \
++                int32_t fx = firstX + from * aa; \
++                int32_t fy = firstY + from * cc; \
++                for (int32_t n = from; n < to; ++n, fx += aa, fy += cc, ++p, ++d) \
++                { \
++                   const unsigned X = (unsigned)fx >> 8; \
++                   const unsigned Y = (unsigned)fy >> 8; \
++                   const unsigned tileKey = ((Y & ~7u) << 5) | ((X >> 2) & ~1u); \
++                   if (tileKey != rotationKey) \
++                   { \
++                      rotationKey = tileKey; \
++                      rotationTile = VRAM1 + ((unsigned)Memory.VRAM[tileKey] << 7); \
++                   } \
++                   const unsigned b = rotationTile[((Y & 7) << 4) | ((X & 7) << 1)]; \
++                   GFX.Z1 = Mode7Depths[(b & GFX.Mode7PriorityMask) >> 7]; \
++                   if (GFX.Z1 > *d && (b & GFX.Mode7Mask)) \
++                   { \
++                      *p = (FUNC); \
++                      *d = GFX.Z1; \
++                   } \
++                } \
++             } \
++             else if (PPU.Mode7Repeat == 3) \
++             { \
++                const uint8_t *tile = VRAM1 + (((yy + CentreY) & 7) << 4); \
++                int32_t x = startx + from * dir + HOffset; \
++                for (int32_t n = from; n < to; ++n, x += dir, ++p, ++d) \
++                { \
++                   const unsigned b = tile[(x & 7) << 1]; \
++                   GFX.Z1 = Mode7Depths[(b & GFX.Mode7PriorityMask) >> 7]; \
++                   if (GFX.Z1 > *d && (b & GFX.Mode7Mask)) \
++                   { \
++                      *p = (FUNC); \
++                      *d = GFX.Z1; \
++                   } \
++                } \
++             } \
++          } \
++       } \
++       else if (!PPU.Mode7Repeat) \
+        { \
+       int32_t x; \
+       for (x = startx; x != endx; x += dir, AA += aa, CC += cc, p++, d++) \
+       { \
+           int32_t X = ((AA + BB) >> 8) & 0x3ff; \
+           int32_t Y = ((CC + DD) >> 8) & 0x3ff; \
+-          uint8_t *TileData = VRAM1 + (Memory.VRAM[((Y & ~7) << 5) + ((X >> 2) & ~1)] << 7); \
++          const unsigned tileKey = ((Y & ~7) << 5) + ((X >> 2) & ~1); \
++         if (tileKey != rotationKey) \
++         { \
++            rotationKey = tileKey; \
++            rotationTile = VRAM1 + ((unsigned)Memory.VRAM[tileKey] << 7); \
++         } \
++         const uint8_t *TileData = rotationTile; \
+           uint32_t b = TileData[((Y & 7) << 4) + ((X & 7) << 1)]; \
+           GFX.Z1 = Mode7Depths [(b & GFX.Mode7PriorityMask) >> 7]; \
+           if (GFX.Z1 > *d && (b & GFX.Mode7Mask) ) \
+@@ -2896,7 +3065,13 @@
+ \
+           if (((X | Y) & ~0x3ff) == 0) \
+           { \
+-         uint8_t *TileData = VRAM1 + (Memory.VRAM[((Y & ~7) << 5) + ((X >> 2) & ~1)] << 7); \
++         const unsigned tileKey = ((Y & ~7) << 5) + ((X >> 2) & ~1); \
++         if (tileKey != rotationKey) \
++         { \
++            rotationKey = tileKey; \
++            rotationTile = VRAM1 + ((unsigned)Memory.VRAM[tileKey] << 7); \
++         } \
++         const uint8_t *TileData = rotationTile; \
+          uint32_t b = TileData[((Y & 7) << 4) + ((X & 7) << 1)]; \
+          GFX.Z1 = Mode7Depths [(b & GFX.Mode7PriorityMask) >> 7]; \
+          if (GFX.Z1 > *d && (b & GFX.Mode7Mask) ) \
+@@ -3551,6 +3726,11 @@
+    }
+ }
+ 
++static inline uint16_t mbBackdropForLine(unsigned y)
++{
++   return y < raster_active->backdropEnd ? raster_active->backdrop[y] : IPPU.ScreenColors[0];
++}
++
+ static void draw_raster_lines(void)
+ {
+    int32_t x2 = 1;
+@@ -3758,7 +3938,7 @@
+          mbPrepareFixedPalette(mode, GFX.FixedColour, banks);
+       }
+       RenderScreen(GFX.Screen, false, false, MAIN_SCREEN_DEPTH);
+-      const bool packed_backdrop = mbUseFixedPalette && !IPPU.Clip[0].Count[5] &&
++      const bool packed_backdrop = !raster_active->backdropEnd && mbUseFixedPalette && !IPPU.Clip[0].Count[5] &&
+                                    !(((uintptr_t)GFX.Screen | (uintptr_t)GFX.ZBuffer | GFX.Pitch2 | GFX.ZPitch) & 3);
+       mbUseFixedPalette = false;
+ 
+@@ -3767,7 +3947,6 @@
+       else if (SUB_OR_ADD(5))
+       {
+          uint32_t y;
+-         uint32_t back = IPPU.ScreenColors [0];
+          uint32_t Left = 0;
+          uint32_t Right = 256;
+          uint32_t Count;
+@@ -3776,6 +3955,7 @@
+          for (y = starty; y <= endy; y++)
+          {
+             uint32_t b;
++            const uint32_t back = mbBackdropForLine(y);
+             if (!(Count = pClip->Count [5]))
+             {
+                Left = 0;
+@@ -3948,13 +4128,13 @@
+       {
+          uint32_t y;
+          /* Subscreen not being added to back */
+-         uint32_t back = IPPU.ScreenColors [0] | (IPPU.ScreenColors [0] << 16);
+          pClip = &IPPU.Clip [0];
+ 
+          if (pClip->Count [5])
+          {
+             for (y = starty; y <= endy; y++)
+             {
++               const uint16_t back = mbBackdropForLine(y);
+                uint32_t b;
+                for (b = 0; b < pClip->Count [5]; b++)
+                {
+@@ -3979,6 +4159,7 @@
+          {
+             for (y = starty; y <= endy; y++)
+             {
++               const uint16_t back = mbBackdropForLine(y);
+                uint16_t* p = (uint16_t*)(GFX.Screen + y * GFX.Pitch2);
+                uint8_t* d = GFX.ZBuffer + y * GFX.ZPitch;
+                uint8_t* e = d + 256 * x2;
+@@ -3999,16 +4180,12 @@
+       /* 16bit and transparency but currently no transparency effects in
+        * operation. */
+ 
+-      uint32_t back = IPPU.ScreenColors [0] | (IPPU.ScreenColors [0] << 16);
+-
+-      if (PPU.ForcedBlanking)
+-         back = black;
+-
+       if (IPPU.Clip [0].Count[5])
+       {
+          uint32_t y;
+          for (y = starty; y <= endy; y++)
+          {
++            const uint16_t back = PPU.ForcedBlanking ? (uint16_t)black : mbBackdropForLine(y);
+             uint32_t c;
+             uint32_t* p = (uint32_t*)(GFX.Screen + y * GFX.Pitch2);
+             uint32_t* q = (uint32_t*)((uint16_t*) p + IPPU.RenderedScreenWidth);
+@@ -4035,6 +4212,8 @@
+          uint32_t y;
+          for (y = starty; y <= endy; y++)
+          {
++            const uint16_t colour = mbBackdropForLine(y);
++            const uint32_t back = PPU.ForcedBlanking ? black : colour | ((uint32_t)colour << 16);
+             uint32_t* p = (uint32_t*)(GFX.Screen + y * GFX.Pitch2);
+             uint32_t* q = (uint32_t*)((uint16_t*) p + IPPU.RenderedScreenWidth);
+             while (p < q)
+@@ -4173,7 +4352,7 @@
+    const SGFX *gfx = &snapshot->gfx;
+    const SPPU *ppu = &snapshot->ppu;
+    const InternalPPU *ippu = &snapshot->ippu;
+-   if (gfx->StartY || gfx->EndY != SNES_HEIGHT - 1 || ppu->ScreenHeight != SNES_HEIGHT ||
++   if (snapshot->backdropEnd || ppu->BGMode == 7 || gfx->StartY || gfx->EndY != SNES_HEIGHT - 1 || ppu->ScreenHeight != SNES_HEIGHT ||
+        ippu->RenderedScreenHeight != SNES_HEIGHT || gfx->Pseudo ||
+        gfx->Pitch != gfx->RealPitch || gfx->Pitch2 != gfx->RealPitch ||
+        gfx->PPL != gfx->RealPitch / 2 || gfx->ZPitch != gfx->RealPitch / 2 ||
+@@ -4307,6 +4486,8 @@
+    return NULL;
+ }
+ 
++extern unsigned mbCaptureBackdropLines(uint16_t *colours);
++
+ static void capture_raster_snapshot(unsigned selected)
+ {
+    RasterSnapshot *snapshot = &raster_slots[selected];
+@@ -4341,6 +4522,9 @@
+    snapshot->ippu = IPPU;
+    snapshot->settings = Settings;
+    memcpy(snapshot->lines, LineData, sizeof(snapshot->lines));
++   if (PPU.BGMode == 7)
++      memcpy(snapshot->matrices, LineMatrixData, sizeof(snapshot->matrices));
++   snapshot->backdropEnd = mbCaptureBackdropLines(snapshot->backdrop);
+    memcpy(snapshot->registers + 0x212c, Memory.FillRAM + 0x212c, 8);
+    gfx->SubScreen = raster_subscreen + 32;
+    gfx->ZBuffer = raster_depth[0] + 32;
+@@ -4363,7 +4547,7 @@
+ bool mbQueueRaster(void)
+ {
+    unsigned selected;
+-   if (raster_failed || PPU.BGMode > 4 || IPPU.Interlace || IPPU.DoubleHeightPixels ||
++   if (raster_failed || (PPU.BGMode > 4 && PPU.BGMode != 7) || IPPU.Interlace || IPPU.DoubleHeightPixels ||
+        IPPU.DoubleWidthPixels || IPPU.HalfWidthPixels || IPPU.RenderedScreenWidth != 256 ||
+        GFX.StartY >= GFX.EndY || GFX.EndY > 232 || GFX.EndY - GFX.StartY < 7 || PPU.ForcedBlanking)
+       return false;
+--- a/source/ppu.h
++++ b/source/ppu.h
+@@ -443,13 +443,15 @@
+       PPU.VMA.Address += PPU.VMA.Increment;
+ }
+ 
++bool mbDeferBackdropColour(void);
++
+ static INLINE void REGISTER_2122(uint8_t Byte)
+ {
+    if (PPU.CGFLIP)
+    {
+       if ((Byte & 0x7f) != (PPU.CGDATA[PPU.CGADD] >> 8))
+       {
+-         FLUSH_REDRAW();
++         if (!mbDeferBackdropColour()) FLUSH_REDRAW();
+          PPU.CGDATA[PPU.CGADD] &= 0x00FF;
+          PPU.CGDATA[PPU.CGADD] |= (Byte & 0x7f) << 8;
+          IPPU.ColorsChanged = true;
+@@ -461,7 +463,7 @@
+    }
+    else if (Byte != (uint8_t)(PPU.CGDATA[PPU.CGADD] & 0xff))
+    {
+-      FLUSH_REDRAW();
++      if (!mbDeferBackdropColour()) FLUSH_REDRAW();
+       PPU.CGDATA[PPU.CGADD] &= 0x7F00;
+       PPU.CGDATA[PPU.CGADD] |= Byte;
+       IPPU.ColorsChanged = true;
+--- a/source/cpuops.c
++++ b/source/cpuops.c
+@@ -4367,6 +4367,61 @@
+    } while (++steps < 8 && CPU.PC == start && mbDraculaCanContinue());
+ }
+ 
++unsigned mbOnTheBallNmiPolls;
++uint64_t mbOnTheBallNmiBatches;
++
++static INLINE bool mbOnTheBallStableFlags(void)
++{
++   return !CPU.Flags || (CPU.Flags == IRQ_PENDING_FLAG && CheckFlag(IRQ) && CPU.IRQCycleCount == 1);
++}
++
++static INLINE bool mbOnTheBallContinue(void)
++{
++   if (CPU.Cycles >= CPU.NextEvent || !ICPU.CPUExecuting || !mbOnTheBallStableFlags())
++      return false;
++#ifdef LAGFIX
++   if (finishedFrame)
++      return false;
++#endif
++   APU_EXECUTE();
++   return mbOnTheBallStableFlags();
++}
++
++static INLINE void mbOnTheBallWait(uint8_t *start)
++{
++   const int32_t before = CPU.Cycles;
++   MB_DRACULA_OP(OpADM1);
++   if (!mbOnTheBallContinue()) return;
++   MB_DRACULA_OP(Op10);
++   ++mbOnTheBallNmiPolls;
++   const int32_t cost = CPU.Cycles - before;
++   if (CPU.PC != start || cost <= 0 || CPU.BranchSkip || (Memory.FillRAM[0x4210] & 0x80) ||
++       !mbOnTheBallContinue())
++      return;
++   const bool shutdown = Settings.Shutdown && CPU.WaitAddress == start;
++   if (shutdown && !(CPU.Flags & IRQ_PENDING_FLAG))
++      return;
++   int32_t boundary = CPU.NextEvent;
++   if (IAPU.APUExecuting && APU.Cycles < boundary)
++      boundary = APU.Cycles;
++   if (boundary <= CPU.Cycles)
++      return;
++   const unsigned complete = (boundary - CPU.Cycles - 1) / cost;
++   if (complete < 2)
++      return;
++   /* The first read cleared the NMI latch, which stays clear until a PPU event. */
++   unsigned skipped = complete - 1;
++   if (shutdown)
++      skipped -= skipped % 3;
++   if (!skipped)
++      return;
++   CPU.Cycles += skipped * cost;
++   mbOnTheBallNmiBatches += skipped;
++   MB_DRACULA_OP(OpADM1);
++   if (!mbOnTheBallContinue()) return;
++   MB_DRACULA_OP(Op10);
++}
++
+ #undef MB_DRACULA_OP
+ 
+ #include "cpuexec.c"
+--- a/source/cpuexec.c
++++ b/source/cpuexec.c
+@@ -324,6 +324,10 @@
+       {0xe25, {0xcd, 0x40, 0x21, 0xd0, 0xfb}, PollCompareNotEqual},
+       {0xb03, {0xcd, 0x40, 0x21, 0xd0, 0xfb}, PollCompareNotEqual},
+    };
++   static const uint8_t ballCode[] = {0xad,0x10,0x42,0x10,0xfb,0xad,0x10,0x42};
++   uint8_t *const ballWait = Memory.ROM + 0x37;
++   const bool onTheBall = !Settings.PAL && Memory.CalculatedSize == 0x100000 &&
++      !memcmp(Memory.ROM + 0x7fc0, "ON THE BALL", 11) && !memcmp(ballWait, ballCode, sizeof(ballCode));
+    struct { uint8_t *start; enum MBPollingOperation op; } active[3];
+    unsigned active_count = 0;
+    unsigned index;
+@@ -387,6 +391,9 @@
+ 
+          if (dracula && ICPU.S9xOpcodes == S9xOpcodesM0X0 && CPU.PC == idle)
+             mbDraculaIdle();
++         else if (onTheBall && ICPU.S9xOpcodes == S9xOpcodesM1X0 && CPU.PC == ballWait &&
++                  !(ICPU.Registers.DB & 0x7f))
++            mbOnTheBallWait(ballWait);
+          else if (dracula && ICPU.S9xOpcodes == S9xOpcodesM0X0 && CPU.PC == countdown)
+             mbDraculaCountdown(countdown);
+          else
+--- a/libretro.c
++++ b/libretro.c
+@@ -472,11 +472,19 @@
+ #include <stdio.h>
+ extern unsigned mbDraculaDispatches;
+ extern unsigned mbArcadePollDispatches;
++extern unsigned mbDeferredBackdropWrites(void);
++extern void mbSelectBackdropRaster(void);
++
++extern unsigned mbOnTheBallNmiPolls;
++extern uint64_t mbOnTheBallNmiBatches;
+ 
+ void retro_deinit(void)
+ {
+    fprintf(stderr, "SNES_DRACULA_DISPATCHES %u\n", mbDraculaDispatches);
+    fprintf(stderr, "SNES_ARCADE_POLL_DISPATCHES %u\n", mbArcadePollDispatches);
++   fprintf(stderr, "SNES_BACKDROP_WRITES %u\n", mbDeferredBackdropWrites());
++   fprintf(stderr, "SNES_ON_THE_BALL_NMI %u %llu\n", mbOnTheBallNmiPolls,
++           (unsigned long long)mbOnTheBallNmiBatches);
+    mbFinishRaster();
+    mbReportFixedPalette();
+    if (Settings.SPC7110)
+@@ -1147,6 +1155,7 @@
+ #endif
+       return false;
+ 
++   mbSelectBackdropRaster();
+    Settings.FrameTime = (Settings.PAL ? Settings.FrameTimePAL : Settings.FrameTimeNTSC);
+ 
+    retro_set_audio_buff_status_cb();

@@ -16,6 +16,8 @@
 #include <list>
 #include <vector>
 #include <future>
+#include <atomic>
+#include <memory>
 
 #include <string>
 #include <lib/base/elock.h>
@@ -41,6 +43,7 @@ struct gOpcode
 		fillRegion,
 		clear,
 		blit,
+		previewFrame,
 		gradient,
 		rectangle,
 
@@ -136,6 +139,13 @@ struct gOpcode
 			eRect position;
 			eRect clip;
 		} *blit;
+
+		struct ppreviewFrame
+		{
+			ePtr<gPixmap> pixmap;
+			eRect position;
+			std::shared_ptr<std::atomic<bool>> active;
+		} *previewFrame;
 
 		struct pgradient
 		{
@@ -417,6 +427,8 @@ protected:
 
 public:
 	virtual void exec(const gOpcode *opcode);
+	void presentPreviewFrame(const ePtr<gPixmap> &frame, const eRect &position,
+							 const std::shared_ptr<std::atomic<bool>> &active);
 	gDC(gPixmap *pixmap);
 	gDC();
 	virtual ~gDC();

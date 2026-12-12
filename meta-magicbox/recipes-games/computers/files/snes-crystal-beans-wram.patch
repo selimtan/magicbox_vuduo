@@ -1,0 +1,86 @@
+--- a/source/cpuops.c
++++ b/source/cpuops.c
+@@ -4367,6 +4367,43 @@
+    } while (++steps < 8 && CPU.PC == start && mbDraculaCanContinue());
+ }
+ 
++uint64_t mbCrystalRamBatches;
++
++static INLINE bool mbCrystalCanContinue(void)
++{
++   if (CPU.Cycles >= CPU.NextEvent || !ICPU.CPUExecuting)
++      return false;
++#ifdef LAGFIX
++   if (finishedFrame)
++      return false;
++#endif
++   if (CPU.Flags && !(CPU.Flags == IRQ_PENDING_FLAG && CheckFlag(IRQ) && CPU.IRQCycleCount == 1))
++      return false;
++   APU_EXECUTE();
++   return !CPU.Flags || (CPU.Flags == IRQ_PENDING_FLAG && CheckFlag(IRQ) && CPU.IRQCycleCount == 1);
++}
++
++static INLINE void mbCrystalRamWait(uint8_t *start)
++{
++   const int32_t before = CPU.Cycles;
++   MB_DRACULA_OP(OpADM1);
++   if (!mbCrystalCanContinue()) return;
++   MB_DRACULA_OP(OpCDM1);
++   if (!mbCrystalCanContinue()) return;
++   MB_DRACULA_OP(OpD0);
++   if (CPU.PC != start + 8 || !mbCrystalCanContinue()) return;
++   MB_DRACULA_OP(Op80);
++
++   const int32_t elapsed = CPU.Cycles - before;
++   if (CPU.PC != start || CPU.WaitAddress == start || elapsed <= 0 || !mbCrystalCanContinue())
++      return;
++   /* The original loop reads only WRAM. The APU can catch up before the
++    * next CPU operation without changing any of the comparison's inputs. */
++   const unsigned repetitions = (CPU.NextEvent - CPU.Cycles - 1) / elapsed;
++   CPU.Cycles += repetitions * elapsed;
++   mbCrystalRamBatches += repetitions;
++}
++
+ #undef MB_DRACULA_OP
+ 
+ #include "cpuexec.c"
+--- a/source/cpuexec.c
++++ b/source/cpuexec.c
+@@ -324,6 +324,11 @@
+       {0xe25, {0xcd, 0x40, 0x21, 0xd0, 0xfb}, PollCompareNotEqual},
+       {0xb03, {0xcd, 0x40, 0x21, 0xd0, 0xfb}, PollCompareNotEqual},
+    };
++   static const uint8_t crystalCode[] = {0xad,0x2d,0x1a,0xcd,0x2c,0x1a,0xd0,2,0x80,0xf6};
++   uint8_t *const crystalWait = Memory.ROM + 0x17898e;
++   const bool crystal = !Settings.PAL && Memory.CalculatedSize == 0x200000 &&
++      !memcmp(Memory.ROM + 0xffc0, "CRYSTAL BEANS EN", 16) &&
++      !memcmp(crystalWait, crystalCode, sizeof(crystalCode));
+    struct { uint8_t *start; enum MBPollingOperation op; } active[3];
+    unsigned active_count = 0;
+    unsigned index;
+@@ -387,6 +392,9 @@
+ 
+          if (dracula && ICPU.S9xOpcodes == S9xOpcodesM0X0 && CPU.PC == idle)
+             mbDraculaIdle();
++         else if (crystal && ICPU.S9xOpcodes == S9xOpcodesM1X0 && CPU.PC == crystalWait &&
++                  Memory.Map[(ICPU.ShiftedDB + 0x1a2c) >> MEMMAP_SHIFT] == Memory.RAM)
++            mbCrystalRamWait(crystalWait);
+          else if (dracula && ICPU.S9xOpcodes == S9xOpcodesM0X0 && CPU.PC == countdown)
+             mbDraculaCountdown(countdown);
+          else
+--- a/libretro.c
++++ b/libretro.c
+@@ -473,10 +473,13 @@
+ extern unsigned mbDraculaDispatches;
+ extern unsigned mbArcadePollDispatches;
+ 
++extern uint64_t mbCrystalRamBatches;
++
+ void retro_deinit(void)
+ {
+    fprintf(stderr, "SNES_DRACULA_DISPATCHES %u\n", mbDraculaDispatches);
+    fprintf(stderr, "SNES_ARCADE_POLL_DISPATCHES %u\n", mbArcadePollDispatches);
++   fprintf(stderr, "SNES_CRYSTAL_RAM_BATCHES %llu\n", (unsigned long long)mbCrystalRamBatches);
+    mbFinishRaster();
+    mbReportFixedPalette();
+    if (Settings.SPC7110)

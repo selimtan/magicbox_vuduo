@@ -1,0 +1,111 @@
+--- a/source/cpuops.c
++++ b/source/cpuops.c
+@@ -4367,6 +4367,41 @@
+    } while (++steps < 8 && CPU.PC == start && mbDraculaCanContinue());
+ }
+ 
++unsigned mbFifaPollDispatches;
++
++static INLINE void mbFifaLoadNotEqual(uint8_t *start)
++{
++   unsigned iterations = 0;
++   do
++   {
++      MB_DRACULA_OP(OpADM1);
++      if (!mbDraculaCanContinue()) return;
++      MB_DRACULA_OP(OpD0);
++   } while (++iterations < 8 && CPU.PC == start && mbDraculaCanContinue());
++}
++
++static INLINE void mbFifaCompareWordEqual(uint8_t *start)
++{
++   unsigned iterations = 0;
++   do
++   {
++      MB_DRACULA_OP(OpCDM0);
++      if (!mbDraculaCanContinue()) return;
++      MB_DRACULA_OP(OpF0);
++   } while (++iterations < 8 && CPU.PC == start && mbDraculaCanContinue());
++}
++
++static INLINE void mbFifaCountdown(uint8_t *start)
++{
++   unsigned iterations = 0;
++   do
++   {
++      MB_DRACULA_OP(OpCAX0);
++      if (!mbDraculaCanContinue()) return;
++      MB_DRACULA_OP(OpD0);
++   } while (++iterations < 8 && CPU.PC == start && mbDraculaCanContinue());
++}
++
+ #undef MB_DRACULA_OP
+ 
+ #include "cpuexec.c"
+--- a/source/cpuexec.c
++++ b/source/cpuexec.c
+@@ -324,6 +324,21 @@
+       {0xe25, {0xcd, 0x40, 0x21, 0xd0, 0xfb}, PollCompareNotEqual},
+       {0xb03, {0xcd, 0x40, 0x21, 0xd0, 0xfb}, PollCompareNotEqual},
+    };
++   uint8_t *const fifa_sound_load = Memory.ROM + 0x287e;
++   uint8_t *const fifa_sound_compare = Memory.ROM + 0x1402;
++   uint8_t *const fifa_sound_confirm = Memory.ROM + 0x28ad;
++   uint8_t *const fifa_wait = Memory.ROM + 0x5e2;
++   uint8_t *const fifa_count = Memory.ROM + 0x1fb20;
++   static const uint8_t fifa_load_program[] = {0xad, 0x40, 0x21, 0xd0, 0xfb};
++   static const uint8_t fifa_sound_program[] = {0xcd, 0x40, 0x21, 0xd0, 0xfb};
++   static const uint8_t fifa_wait_program[] = {0xcd, 0x64, 0x08, 0xf0, 0xfb};
++   static const uint8_t fifa_count_program[] = {0xca, 0xd0, 0xfd};
++   const bool fifa = Memory.CalculatedSize >= 0x1fb23 &&
++      !memcmp(fifa_sound_load, fifa_load_program, sizeof(fifa_load_program)) &&
++      !memcmp(fifa_sound_compare, fifa_sound_program, sizeof(fifa_sound_program)) &&
++      !memcmp(fifa_sound_confirm, fifa_sound_program, sizeof(fifa_sound_program)) &&
++      !memcmp(fifa_wait, fifa_wait_program, sizeof(fifa_wait_program)) &&
++      !memcmp(fifa_count, fifa_count_program, sizeof(fifa_count_program));
+    struct { uint8_t *start; enum MBPollingOperation op; } active[3];
+    unsigned active_count = 0;
+    unsigned index;
+@@ -389,6 +404,26 @@
+             mbDraculaIdle();
+          else if (dracula && ICPU.S9xOpcodes == S9xOpcodesM0X0 && CPU.PC == countdown)
+             mbDraculaCountdown(countdown);
++         else if (fifa && CPU.PC == fifa_sound_load && CheckMemory())
++         {
++            ++mbFifaPollDispatches;
++            mbFifaLoadNotEqual(fifa_sound_load);
++         }
++         else if (fifa && (CPU.PC == fifa_sound_compare || CPU.PC == fifa_sound_confirm) && CheckMemory())
++         {
++            ++mbFifaPollDispatches;
++            mbPollCompareNotEqual(CPU.PC);
++         }
++         else if (fifa && CPU.PC == fifa_wait && !CheckMemory())
++         {
++            ++mbFifaPollDispatches;
++            mbFifaCompareWordEqual(fifa_wait);
++         }
++         else if (fifa && CPU.PC == fifa_count && !CheckIndex())
++         {
++            ++mbFifaPollDispatches;
++            mbFifaCountdown(fifa_count);
++         }
+          else
+          {
+             unsigned index = 0;
+--- a/libretro.c
++++ b/libretro.c
+@@ -472,11 +472,13 @@
+ #include <stdio.h>
+ extern unsigned mbDraculaDispatches;
+ extern unsigned mbArcadePollDispatches;
++extern unsigned mbFifaPollDispatches;
+ 
+ void retro_deinit(void)
+ {
+    fprintf(stderr, "SNES_DRACULA_DISPATCHES %u\n", mbDraculaDispatches);
+    fprintf(stderr, "SNES_ARCADE_POLL_DISPATCHES %u\n", mbArcadePollDispatches);
++   fprintf(stderr, "SNES_FIFA_POLL_DISPATCHES %u\n", mbFifaPollDispatches);
+    mbFinishRaster();
+    mbReportFixedPalette();
+    if (Settings.SPC7110)

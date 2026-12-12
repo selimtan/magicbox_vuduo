@@ -21,6 +21,13 @@
  endif
  
  ifeq ($(platform), sncps3)
+@@ -513,3 +514,6 @@
+ 
+ print-%:
+ 	@echo '$*=$($*)'
++
++# Trained interpreter layout; fail if compiler or control flow changes.
++src/cpu/c68k/c68k.o: CFLAGS += -fno-lto -fprofile-use -Werror=missing-profile -Werror=coverage-mismatch
 --- /dev/null
 +++ b/src/burn/drv/capcom/core-video.h
 @@ -0,0 +1,9 @@
@@ -100,19 +107,20 @@
  
  // Inputs:
  UINT8 CpsReset = 0;
-@@ -333,7 +334,9 @@
+@@ -333,16 +334,18 @@
  //		}
  	}
  
 -	if (!nSkipFrame) {
-+	const bool mbParallel=Cps1Qs==0&&!Cps1DisablePSnd&&!nSkipFrame;
-+ if(mbParallel)MBWorker().start(MBFinishPsnd);
++	const bool mbParallel=!nSkipFrame&&(Cps1Qs==1||!Cps1DisablePSnd);
++ if(mbParallel)MBWorker().start(Cps1Qs==1?MBFinishQSound:MBFinishPsnd);
 + if (!nSkipFrame) {
  		CpsDraw();										// Draw frame
  	}
  
-@@ -341,8 +344,8 @@
- 		QsndEndFrame();
+ 	if (Cps1Qs == 1) {
+-		QsndEndFrame();
++		if(mbParallel)MBWorker().wait();else QsndEndFrame();
  	} else {
  		if (!Cps1DisablePSnd) {
 -			PsndSyncZ80(nCpsZ80Cycles);
@@ -296,7 +304,7 @@
 +#endif
 --- /dev/null
 +++ b/src/burn/drv/capcom/magicbox_soundworker.h
-@@ -0,0 +1,32 @@
+@@ -0,0 +1,34 @@
 +/* CPS1 synthesis runs on CPU0 and joins before the next emulation frame. */
 +#include <thread>
 +#include <mutex>
@@ -329,6 +337,8 @@
 +};
 +static MBSoundWorker& MBWorker(){static MBSoundWorker value;return value;}
 +static void MBFinishPsnd(){PsndSyncZ80(nCpsZ80Cycles);PsmUpdate(nBurnSoundLen);}
++
++static void MBFinishQSound(){QsndEndFrame();}
 --- /dev/null
 +++ b/src/burn/drv/capcom/magicbox_span8.h
 @@ -0,0 +1,26 @@

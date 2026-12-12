@@ -28,8 +28,10 @@ class PlaybackApproval
 		bool preview = false;
 		int tab = 0;
 		std::uint64_t token = 0;
+		std::string radioStationId;
 	};
-	Step request(std::string reference, bool fullscreen, bool preview, bool protectedService, bool timeshift);
+	Step request(std::string reference, bool fullscreen, bool preview, bool protectedService, bool timeshift,
+				 std::string radioStationId = {});
 	Step answer(std::uint64_t token, bool accepted, bool timeshift);
 	void tabChanged(int tab);
 	void cancel();

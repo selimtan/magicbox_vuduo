@@ -1,0 +1,31 @@
+--- a/frontend.cpp
++++ b/frontend.cpp
+@@ -470,7 +470,7 @@
+                 const double target = periodFrames * targetPeriods;
+                 const double depth = shared->queuedAudioFrames.load();
+                 const double limit = trimGain > 0.1
+-                    ? std::clamp(-0.03 - 0.04 * (20.0 - depth / periodFrames) / 6.0, -0.07, -0.03)
++                    ? std::clamp(-0.03 - 0.04 * (24.0 - depth / periodFrames) / 6.0, -0.07, -0.03)
+                     : -0.03;
+                 const double adjustment = std::clamp(trimGain * (depth - target) / target, limit, 0.005);
+                 sourceRate += (trimRate * (1 + adjustment) - sourceRate) * 0.25;
+@@ -882,7 +882,7 @@
+         else if (refillQueue) audioPeriods = palTiming || trimNtscClock || videoProfile == SnesProfile::NtscRefillPcm ? 12 : 10;
+         const bool ntscReserve = embeddedCore || (videoProfile == SnesProfile::NtscRefillClock16 && usePgo);
+         if (fasterPal) audioPeriods = 16;
+-        if (ntscReserve) audioPeriods = 29;
++        if (ntscReserve) audioPeriods = 31;
+         const double audioFeedbackGain = fastPcm || ntscReserve ? 0.12 : (trimNtscClock ? 0.03 : 0.0);
+         audio->start(audioRate, playbackFps, adaptAudioClock, audioPeriods, audioFeedbackGain);
+ #else
+--- a/magicbox_async_display.h
++++ b/magicbox_async_display.h
+@@ -52,7 +52,7 @@
+ #ifdef MB_ASYNC_RGB565_TRANSFER
+  static constexpr unsigned DeepPrefill=8, DeepPacedCapacity=10;
+  static constexpr unsigned RefillPrefill=12, RefillPacedCapacity=14;
+- static constexpr unsigned StartupPrefill=30, StartupCapacity=32,
++ static constexpr unsigned StartupPrefill=36, StartupCapacity=38,
+                            StartupFrames=720;
+  Slot slots[StartupCapacity];
+ #else

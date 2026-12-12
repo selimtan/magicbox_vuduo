@@ -1,0 +1,121 @@
+--- a/source/cpuops.c
++++ b/source/cpuops.c
+@@ -4367,6 +4367,68 @@
+    } while (++steps < 8 && CPU.PC == start && mbDraculaCanContinue());
+ }
+ 
++unsigned mbPrimeGoalRamPolls, mbPrimeGoalApuPolls;
++uint64_t mbPrimeGoalBatchedPolls;
++
++static INLINE bool mbPrimeGoalStableFlags(void)
++{
++   return !CPU.Flags || (CPU.Flags == IRQ_PENDING_FLAG && CheckFlag(IRQ) && CPU.IRQCycleCount == 1);
++}
++
++static INLINE bool mbPrimeGoalCanContinue(void)
++{
++   if (!mbPrimeGoalStableFlags() || CPU.Cycles >= CPU.NextEvent || !ICPU.CPUExecuting)
++      return false;
++#ifdef LAGFIX
++   if (finishedFrame)
++      return false;
++#endif
++   APU_EXECUTE();
++   return mbPrimeGoalStableFlags();
++}
++
++static INLINE void mbPrimeGoalRamWait(uint8_t *start)
++{
++   unsigned rounds = 0;
++   do
++   {
++      const int32_t before = CPU.Cycles;
++      MB_DRACULA_OP(OpAFM0);
++      if (!mbPrimeGoalCanContinue()) return;
++      MB_DRACULA_OP(OpF0);
++      ++mbPrimeGoalRamPolls;
++      if (CPU.PC != start || CPU.BranchSkip || !mbPrimeGoalCanContinue()) return;
++      const int32_t elapsed = CPU.Cycles - before;
++      const bool shutdownPoll = Settings.Shutdown && CPU.WaitAddress == start;
++      if (elapsed <= 0 || (shutdownPoll && !(CPU.Flags & IRQ_PENDING_FLAG)))
++         continue;
++
++      /* The word is ordinary WRAM. It cannot change until the next event.
++       * The SPC catches up before that event as the CPU leaves the loop. */
++      unsigned count = (CPU.NextEvent - CPU.Cycles - 1) / elapsed;
++      if (shutdownPoll)
++         count -= count % 3;
++      if (count)
++      {
++         CPU.Cycles += count * elapsed;
++         mbPrimeGoalBatchedPolls += count;
++         return;
++      }
++   } while (++rounds < 8);
++}
++
++static INLINE void mbPrimeGoalApuWait(uint8_t *start)
++{
++   unsigned rounds = 0;
++   do
++   {
++      MB_DRACULA_OP(OpC5M1);
++      if (!mbPrimeGoalCanContinue()) return;
++      MB_DRACULA_OP(OpD0);
++      ++mbPrimeGoalApuPolls;
++   } while (++rounds < 8 && CPU.PC == start && mbPrimeGoalCanContinue());
++}
++
+ #undef MB_DRACULA_OP
+ 
+ #include "cpuexec.c"
+--- a/source/cpuexec.c
++++ b/source/cpuexec.c
+@@ -324,6 +324,16 @@
+       {0xe25, {0xcd, 0x40, 0x21, 0xd0, 0xfb}, PollCompareNotEqual},
+       {0xb03, {0xcd, 0x40, 0x21, 0xd0, 0xfb}, PollCompareNotEqual},
+    };
++   static const uint8_t primeGoalRamCode[] = {0xaf,0x06,0x01,0,0xf0,0xfa,0xad,0x86,0x02};
++   static const uint8_t primeGoalApuCode[] = {0xc5,0x40,0xd0,0xfc,0xeb,0xb9,0,0,0x85,0x41};
++   uint8_t *const primeGoalRam = Memory.ROM + 0x1d7;
++   uint8_t *const primeGoalApuFirst = Memory.ROM + 0x3e91;
++   uint8_t *const primeGoalApuSecond = Memory.ROM + 0x3eb6;
++   const bool primeGoal = Settings.PAL && Memory.CalculatedSize == 0x200000 &&
++      !memcmp(Memory.ROM + 0x7fc0, "EUROPEAN PRIME GOAL", 19) &&
++      !memcmp(primeGoalRam, primeGoalRamCode, sizeof(primeGoalRamCode)) &&
++      !memcmp(primeGoalApuFirst, primeGoalApuCode, sizeof(primeGoalApuCode)) &&
++      !memcmp(primeGoalApuSecond, primeGoalApuCode, sizeof(primeGoalApuCode));
+    struct { uint8_t *start; enum MBPollingOperation op; } active[3];
+    unsigned active_count = 0;
+    unsigned index;
+@@ -387,6 +397,12 @@
+ 
+          if (dracula && ICPU.S9xOpcodes == S9xOpcodesM0X0 && CPU.PC == idle)
+             mbDraculaIdle();
++         else if (primeGoal && ICPU.S9xOpcodes == S9xOpcodesM0X0 && CPU.PC == primeGoalRam &&
++                  Memory.Map[0] == Memory.RAM)
++            mbPrimeGoalRamWait(primeGoalRam);
++         else if (primeGoal && ICPU.S9xOpcodes == S9xOpcodesM1X0 &&
++                  (CPU.PC == primeGoalApuFirst || CPU.PC == primeGoalApuSecond))
++            mbPrimeGoalApuWait(CPU.PC);
+          else if (dracula && ICPU.S9xOpcodes == S9xOpcodesM0X0 && CPU.PC == countdown)
+             mbDraculaCountdown(countdown);
+          else
+--- a/libretro.c
++++ b/libretro.c
+@@ -473,10 +473,15 @@
+ extern unsigned mbDraculaDispatches;
+ extern unsigned mbArcadePollDispatches;
+ 
++extern unsigned mbPrimeGoalRamPolls, mbPrimeGoalApuPolls;
++extern uint64_t mbPrimeGoalBatchedPolls;
++
+ void retro_deinit(void)
+ {
+    fprintf(stderr, "SNES_DRACULA_DISPATCHES %u\n", mbDraculaDispatches);
+    fprintf(stderr, "SNES_ARCADE_POLL_DISPATCHES %u\n", mbArcadePollDispatches);
++   fprintf(stderr, "SNES_PRIME_GOAL_POLLS %u %u %llu\n", mbPrimeGoalRamPolls, mbPrimeGoalApuPolls,
++           (unsigned long long)mbPrimeGoalBatchedPolls);
+    mbFinishRaster();
+    mbReportFixedPalette();
+    if (Settings.SPC7110)

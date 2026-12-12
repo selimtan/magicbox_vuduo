@@ -43,6 +43,8 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                     value.append({'name': 'NOSTALJİ TV', 'stream_id': '777'})
                 if user == 'nostalji-duplicate':
                     value.append({'name': 'Nostalji TV', 'stream_id': '778'})
+        elif action == 'get_series':
+            value = [{'name': 'Fixture Series', 'series_id': '500'}]
         elif action == 'get_series_info':
             value = {'episodes': {'2': [{'id': '702', 'title': 'Episode two'}], '1': [{'id': '701', 'title': 'Episode one'}]}}
         else:
@@ -66,7 +68,7 @@ try:
         keys = pathlib.Path(temporary)/'expected-keys'
         keys.write_text(''.join(tv_key(row)+'\n' for row in catalog['channels']))
         subprocess.run(['g++', '-std=c++17', '-O2', '-g', '-Wall', '-Wextra', '-Werror', '-Wno-error=deprecated-declarations',
-                        '-pthread', '-I'+str(ROOT/'enigma2/lib/magicbox'), str(ROOT/'enigma2/lib/magicbox/model.cpp'),
+                        '-pthread', '-I'+str(ROOT/'enigma2'), '-I'+str(ROOT/'enigma2/lib/magicbox'), str(ROOT/'enigma2/lib/magicbox/model.cpp'),
                         str(ROOT/'scripts/native-model-tests.cpp'), '-ljson-c', '-lcurl', '-lcrypto', '-lz', '-o', str(executable)], check=True)
         subprocess.run([str(executable), str(pathlib.Path(temporary)/'receiver'), str(ROOT/'meta-magicbox/recipes-openpli/enigma2/files/magicbox'), str(server.server_port),str(keys)], check=True)
 finally:

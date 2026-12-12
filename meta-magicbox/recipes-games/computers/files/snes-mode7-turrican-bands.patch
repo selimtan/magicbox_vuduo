@@ -1,0 +1,35 @@
+--- a/source/gfx.c
++++ b/source/gfx.c
+@@ -2863,6 +2863,8 @@
+ }
+ 
+ bool mbQueueRaster(void);
++extern uint32_t mbRasterFrameTicket;
++void mbWaitRasterTicket(uint32_t ticket);
+ void mbWaitRaster(void);
+ 
+ static void draw_raster_lines(void)
+@@ -3410,7 +3412,11 @@
+    /* XXX: Check ForceBlank? Or anything else? */
+    PPU.RangeTimeOver |= GFX.OBJLines[GFX.EndY].RTOFlags;
+ 
+-   if (!mbRasterFinalBand || !mbRasterDeferredFrame || !mbQueueRaster())
++   if (!mbRasterDeferredFrame || !mbQueueRaster())
++   {
++      if (mbRasterDeferredFrame && mbRasterFrameTicket)
++         mbWaitRasterTicket(mbRasterFrameTicket);
+       draw_raster_lines();
++   }
+    IPPU.PreviousLine = IPPU.CurrentLine;
+ }
+--- a/source/magicbox-raster-worker.c
++++ b/source/magicbox-raster-worker.c
+@@ -4441,7 +4441,7 @@
+    unsigned selected;
+    if (raster_failed || (PPU.BGMode > 4 && PPU.BGMode != 7) || IPPU.Interlace || IPPU.DoubleHeightPixels ||
+        IPPU.DoubleWidthPixels || IPPU.HalfWidthPixels || IPPU.RenderedScreenWidth != 256 ||
+-       GFX.StartY >= GFX.EndY || GFX.EndY > 232 || GFX.EndY - GFX.StartY < 7 || PPU.ForcedBlanking)
++       GFX.StartY >= GFX.EndY || GFX.EndY > 232 || GFX.EndY - GFX.StartY < (PPU.BGMode == 3 ? 3 : 7) || PPU.ForcedBlanking)
+       return false;
+    if (!raster_online)
+    {

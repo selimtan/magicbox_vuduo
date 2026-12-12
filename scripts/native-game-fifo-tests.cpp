@@ -12,9 +12,11 @@
 static std::vector<uint32_t> seen;
 static std::atomic<bool> hold{false}, entered{false};
 static unsigned failAt=0;
+static bool scanlinesEnabled=false;
 class MBDirectDisplay {
 public:
- void frame(const void *p,unsigned w,unsigned h,size_t pitch,unsigned format,const uint32_t *pal,uint32_t seq) {
+ bool scanlines() const { return scanlinesEnabled; }
+ void frame(const void *p,unsigned w,unsigned h,size_t pitch,unsigned format,const uint32_t *pal,uint32_t seq,bool = false) {
   entered=true;
   while(hold)std::this_thread::sleep_for(std::chrono::microseconds(100));
   if(failAt&&seq==failAt)throw std::runtime_error("Injected presenter failure");
@@ -28,6 +30,7 @@ public:
  void sync() {}
 };
 #define MB_ASYNC_TEST
+#define MB_ASYNC_SCANLINE_PACING
 #include "magicbox_async_display.h"
 static bool send(MBAsyncDisplay &d,unsigned seq) {
  unsigned format=seq%3,bytes=format==1?4:2;bool indexed=seq%4==0;if(indexed)bytes=1;
@@ -53,7 +56,7 @@ int main() {
  fprintf(stderr,"FIFO_TEST_PHASE backpressure\n");
  seen.clear();hold=true;entered=false;
  {
-  MBAsyncDisplay d;std::atomic<unsigned> accepted{0};
+  MBAsyncDisplay d(60);std::atomic<unsigned> accepted{0};
   std::thread producer([&]{for(unsigned i=1;i<=20;++i){assert(send(d,i));++accepted;}});
   while(!entered)std::this_thread::yield();
   while(accepted<3)std::this_thread::yield();
@@ -79,5 +82,21 @@ int main() {
   MBAsyncDisplay d;send(d,0xfffffffe);send(d,0xffffffff);send(d,0);send(d,1);d.sync();
  }
  assert((seen==std::vector<uint32_t>{0xfffffffe,0xffffffff,0,1}));
+ fprintf(stderr,"FIFO_TEST_PHASE scanlines prefill and drain\n");
+ seen.clear();hold=true;entered=false;scanlinesEnabled=true;
+ {
+  MBAsyncDisplay d(60);
+  for(unsigned seq=1;seq<=4;++seq)assert(send(d,seq));
+  assert(!entered);
+  assert(send(d,5));
+  while(!entered)std::this_thread::yield();
+  for(unsigned seq=6;seq<=8;++seq)assert(send(d,seq));
+  hold=false;d.sync();
+  assert((seen==std::vector<uint32_t>{1,2,3,4,5,6,7,8}));
+  // A pause or exit must also drain a partially filled queue.
+  assert(send(d,9));
+  d.sync();
+ }
+ assert(seen.size()==9&&seen.back()==9);
  printf("PASS 10000 FIFO frames, copies, backpressure, shutdown drain, error propagation, sequence wrap\n");
 }

@@ -1,0 +1,26 @@
+Subject: Read the released SoRX legacy PAK signature
+Upstream-Status: Inappropriate [game compatibility]
+
+--- a/common/detect.c
++++ b/common/detect.c
+@@ -95,7 +95,7 @@
+     memset(pak, 0, sizeof(*pak));
+     pak->f = fopen(path, "rb");
+     if (!pak->f) return 0;
+-    if (fread(hdr, 1, 8, pak->f) != 8 || memcmp(hdr, "PACK", 4) || rd32(hdr + 4) != 0)
++    if (fread(hdr, 1, 8, pak->f) != 8 || (memcmp(hdr, "PACK", 4) && rd32(hdr) != 0x7F14111DU) || rd32(hdr + 4) != 0)
+         goto fail;
+     if (fseek(pak->f, -4, SEEK_END) || (size = ftell(pak->f) + 4) < 12)
+         goto fail;
+--- a/engines/8025/source/gamelib/packfile.c
++++ b/engines/8025/source/gamelib/packfile.c
+@@ -369,7 +369,8 @@
+         return 0;
+     }
+ 
+-    if(!packfile_read_lsb32_fd(file_descriptor, &magic) || magic != PACKMAGIC)  {
++    /* The SoRX release uses the legacy PAK table with its own signature. */
++    if(!packfile_read_lsb32_fd(file_descriptor, &magic) || (magic != PACKMAGIC && magic != 0x7F14111DU))  {
+         return 0;
+     }
+ 

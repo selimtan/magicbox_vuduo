@@ -1,0 +1,591 @@
+--- a/source/gfx.c
++++ b/source/gfx.c
+@@ -372,10 +372,89 @@
+    IPPU.DirectColourMapsNeedRebuild = false;
+ }
+ 
++#include "magicbox-window-line.h"
++
++static MBWindowLine mbSoccerWindows[240];
++static unsigned mbSoccerWindowStart, mbSoccerWindowEnd, mbSoccerWindowWrites;
++static bool mbSoccerCircle;
++static unsigned mbSoccerFixedWrites;
++
++static bool mbSoccerWindowActive(void)
++{
++   const uint8_t *io = Memory.FillRAM;
++   return mbSoccerCircle && PPU.BGMode == 1 && !PPU.ForcedBlanking &&
++          io[0x2125] == 0x20 && io[0x212c] == 3 && io[0x212d] == 0 &&
++          io[0x212e] == 1 && io[0x212f] == 0 && io[0x2130] == 0x13 &&
++          io[0x2131] == 0x02 && !(io[0x2133] & 8) &&
++          GFX.PPL == 512 && PPU.Mosaic <= 1 && !IPPU.Interlace && !IPPU.DoubleHeightPixels && !IPPU.DoubleWidthPixels && !IPPU.HalfWidthPixels;
++}
++
++static bool mbCaptureSoccerRows(void)
++{
++   if (!mbSoccerWindowActive() || !IPPU.RenderThisFrame || IPPU.PreviousLine < 0 ||
++       IPPU.CurrentLine <= IPPU.PreviousLine)
++      return false;
++   const unsigned end = MIN(IPPU.CurrentLine, PPU.ScreenHeight);
++   const unsigned first = IPPU.PreviousLine;
++   if (first >= end || end > sizeof(mbSoccerWindows) / sizeof(mbSoccerWindows[0]))
++      return false;
++   if (PPU.RecomputeClipWindows)
++   {
++      ComputeClipWindows();
++      PPU.RecomputeClipWindows = false;
++   }
++   const ClipData *clip = &IPPU.Clip[1];
++   MBWindowLine window = {0};
++   window.fixed = BUILD_PIXEL(IPPU.XB[PPU.FixedColourRed], IPPU.XB[PPU.FixedColourGreen],
++                             IPPU.XB[PPU.FixedColourBlue]);
++   window.count = clip->Count[5];
++   for (unsigned i = 0; i < window.count; ++i)
++   {
++      window.left[i] = clip->Left[i][5];
++      window.right[i] = clip->Right[i][5];
++   }
++   if (first >= mbSoccerWindowEnd)
++      mbSoccerWindowStart = mbSoccerWindowEnd = first;
++   for (unsigned y = mbSoccerWindowEnd; y < end; ++y)
++      mbSoccerWindows[y] = window;
++   mbSoccerWindowEnd = MAX(mbSoccerWindowEnd, end);
++   if (IPPU.OBJChanged)
++      S9xSetupOBJ();
++   PPU.RangeTimeOver |= GFX.OBJLines[end - 1].RTOFlags;
++   ++mbSoccerWindowWrites;
++   return true;
++}
++
++bool mbDeferMysteryColourWindow(void)
++{
++   return false;
++}
++
++bool mbDeferSoccerFixedColour(void)
++{
++   if (!mbCaptureSoccerRows())
++      return false;
++   ++mbSoccerFixedWrites;
++   return true;
++}
++
++unsigned mbSoccerFixedColourWrites(void)
++{
++   return mbSoccerFixedWrites;
++}
++
++unsigned mbSoccerColourWindowWrites(void)
++{
++   return mbSoccerWindowWrites;
++}
++
+ void S9xStartScreenRefresh(void)
+ {
+    if (IPPU.RenderThisFrame)
+    {
++      mbSoccerCircle = !Settings.PAL && Memory.CalculatedSize == 0x100000 &&
++                       !memcmp(Memory.ROM + 0x7fc0, "MECHWARRIOR", 11);
++      mbSoccerWindowStart = mbSoccerWindowEnd = 0;
+       IPPU.PreviousLine = IPPU.CurrentLine = 0;
+ 
+       if (PPU.BGMode == 5 || PPU.BGMode == 6)
+@@ -1812,6 +1891,7 @@
+       OffsetShift = 3;
+    }
+ 
++   const uint16_t *fixedRows = SUB_OR_ADD(bg) && GFX.S == GFX.Screen ? GFX.SoccerFixedRows : NULL;
+    for (Y = GFX.StartY; Y <= GFX.EndY; Y += Lines)
+    {
+       uint32_t ScreenLine;
+@@ -1831,6 +1911,16 @@
+ 
+       if (Y + Lines > GFX.EndY)
+          Lines = GFX.EndY + 1 - Y;
++
++      if (fixedRows)
++      {
++         const uint16_t colour = fixedRows[Y];
++         int32_t sameColour = 1;
++         while (sameColour < Lines && fixedRows[Y + sameColour] == colour)
++            ++sameColour;
++         Lines = sameColour;
++         GFX.FixedColour = colour;
++      }
+ 
+       VirtAlign <<= 3;
+       ScreenLine = (VOffset + Y) >> OffsetShift;
+@@ -2788,7 +2878,20 @@
+    }
+ }
+ 
++void mbCopySoccerWindows(MBWindowLine *rows, unsigned *first, unsigned *end)
++{
++   *first = *end = 0;
++   if (!mbSoccerWindowActive() || mbSoccerWindowStart > (unsigned)GFX.StartY ||
++       mbSoccerWindowEnd <= (unsigned)GFX.StartY)
++      return;
++   *first = GFX.StartY;
++   *end = mbSoccerWindowEnd;
++   memcpy(rows + *first, mbSoccerWindows + *first, (*end - *first) * sizeof(*rows));
++}
++
+ bool mbQueueRaster(void);
++extern uint32_t mbRasterFrameTicket;
++void mbWaitRasterTicket(uint32_t ticket);
+ void mbWaitRaster(void);
+ 
+ static void draw_raster_lines(void)
+@@ -2867,7 +2970,10 @@
+       GFX.r2130 |= 2;
+    }
+ 
+-   if (!PPU.ForcedBlanking && ADD_OR_SUB_ON_ANYTHING && (GFX.r2130 & 0x30) != 0x30 && !((GFX.r2130 & 0x30) == 0x10 && IPPU.Clip[1].Count[5] == 0))
++   const bool windowLines = mbSoccerWindowActive() && mbSoccerWindowStart <= starty && mbSoccerWindowEnd > starty;
++
++   if (!PPU.ForcedBlanking && ADD_OR_SUB_ON_ANYTHING && (GFX.r2130 & 0x30) != 0x30 &&
++       (windowLines || !((GFX.r2130 & 0x30) == 0x10 && IPPU.Clip[1].Count[5] == 0)))
+    {
+       ClipData* pClip;
+ 
+@@ -2877,8 +2983,31 @@
+        * colour as depth 1. */
+       pClip = &IPPU.Clip [1];
+ 
++      if (windowLines)
++      {
++         for (unsigned y = starty; y <= endy; ++y)
++         {
++            uint8_t *sub = GFX.SubZBuffer + y * GFX.ZPitch;
++            memset(GFX.ZBuffer + y * GFX.ZPitch, 0, IPPU.RenderedScreenWidth);
++            memset(sub, 0, IPPU.RenderedScreenWidth);
++            const MBWindowLine *line = y < mbSoccerWindowEnd ? &mbSoccerWindows[y] : NULL;
++            const unsigned count = line ? line->count : pClip->Count[5];
++            if (!count && !(GFX.r2130 & 0x30))
++            {
++               memset(sub, 1, IPPU.RenderedScreenWidth);
++               continue;
++            }
++            for (unsigned i = 0; i < count; ++i)
++            {
++               const unsigned left = line ? line->left[i] : pClip->Left[i][5];
++               const unsigned right = line ? line->right[i] : pClip->Right[i][5];
++               if (right > left)
++                  memset(sub + left, 1, right - left);
++            }
++         }
++      }
+       /* Clear the z-buffer */
+-      if (pClip->Count [5])
++      else if (pClip->Count [5])
+       {
+          /* Colour window enabled. */
+          uint32_t y;
+@@ -2972,9 +3101,16 @@
+          }
+       }
+ 
++      uint16_t fixedRows[240];
++      if (windowLines)
++      {
++         for (unsigned y = starty; y <= endy; ++y)
++            fixedRows[y] = y < mbSoccerWindowEnd ? mbSoccerWindows[y].fixed : GFX.FixedColour;
++      }
++      GFX.SoccerFixedRows = windowLines ? fixedRows : NULL;
+       GFX.DB = GFX.ZBuffer;
+       const unsigned blended = GFX.r212c & GFX.r2131 & 31;
+-      mbUseFixedPalette = blended && PPU.BGMode <= 1 && !IPPU.HalfWidthPixels &&
++      mbUseFixedPalette = !windowLines && blended && PPU.BGMode <= 1 && !IPPU.HalfWidthPixels &&
+                           !IPPU.DoubleWidthPixels && !IPPU.DoubleHeightPixels &&
+                           !IPPU.Interlace && IPPU.RenderedScreenWidth == 256 &&
+                           !ANYTHING_ON_SUB && !IPPU.Clip[1].Count[5];
+@@ -2997,7 +3133,10 @@
+          }
+          mbPrepareFixedPalette(mode, GFX.FixedColour, banks);
+       }
++      const uint32_t fixedBeforeLayers = GFX.FixedColour;
+       RenderScreen(GFX.Screen, false, false, MAIN_SCREEN_DEPTH);
++      GFX.FixedColour = fixedBeforeLayers;
++      GFX.SoccerFixedRows = NULL;
+       const bool packed_backdrop = mbUseFixedPalette && !IPPU.Clip[0].Count[5] &&
+                                    !(((uintptr_t)GFX.Screen | (uintptr_t)GFX.ZBuffer | GFX.Pitch2 | GFX.ZPitch) & 3);
+       mbUseFixedPalette = false;
+@@ -3016,6 +3155,7 @@
+          for (y = starty; y <= endy; y++)
+          {
+             uint32_t b;
++            const uint16_t fixed = windowLines ? fixedRows[y] : GFX.FixedColour;
+             if (!(Count = pClip->Count [5]))
+             {
+                Left = 0;
+@@ -3042,7 +3182,7 @@
+                      uint8_t* d = GFX.ZBuffer + y * GFX.ZPitch;
+                      uint8_t* s = GFX.SubZBuffer + y * GFX.ZPitch + Left;
+                      uint8_t* e = d + Right;
+-                     uint16_t back_fixed = COLOR_SUB(back, GFX.FixedColour);
++                     uint16_t back_fixed = COLOR_SUB(back, fixed);
+ 
+                      d += Left;
+                      while (d < e)
+@@ -3071,7 +3211,7 @@
+                      uint8_t* s = GFX.SubZBuffer + y * GFX.ZPitch + Left;
+                      uint8_t* d = GFX.ZBuffer + y * GFX.ZPitch;
+                      uint8_t* e = d + Right;
+-                     uint16_t back_fixed = COLOR_SUB(back, GFX.FixedColour);
++                     uint16_t back_fixed = COLOR_SUB(back, fixed);
+ 
+                      d += Left;
+                      while (d < e)
+@@ -3100,7 +3240,7 @@
+                   uint8_t* d = GFX.ZBuffer + y * GFX.ZPitch;
+                   uint8_t* s = GFX.SubZBuffer + y * GFX.ZPitch + Left;
+                   uint8_t* e = d + Right;
+-                  uint16_t back_fixed = COLOR_ADD(back, GFX.FixedColour);
++                  uint16_t back_fixed = COLOR_ADD(back, fixed);
+                   d += Left;
+                   while (d < e)
+                   {
+@@ -3127,7 +3267,7 @@
+                   uint8_t* d = GFX.ZBuffer + y * GFX.ZPitch;
+                   uint8_t* s = GFX.SubZBuffer + y * GFX.ZPitch + Left;
+                   uint8_t* e = d + Right;
+-                  uint16_t back_fixed = COLOR_ADD(back, GFX.FixedColour);
++                  uint16_t back_fixed = COLOR_ADD(back, fixed);
+                   d += Left;
+                   while (d < e)
+                   {
+@@ -3170,7 +3310,7 @@
+                               if (*s != 1)
+                                  *p = *(p + GFX.Delta);
+                               else
+-                                 *p = GFX.FixedColour;
++                                 *p = fixed;
+                            }
+                            else
+                               *p = (uint16_t) back;
+@@ -3336,7 +3476,12 @@
+    /* XXX: Check ForceBlank? Or anything else? */
+    PPU.RangeTimeOver |= GFX.OBJLines[GFX.EndY].RTOFlags;
+ 
+-   if (!mbRasterFinalBand || !mbRasterDeferredFrame || !mbQueueRaster())
++   if (!mbRasterDeferredFrame ||
++       (!mbRasterFinalBand && !mbSoccerWindowActive()) || !mbQueueRaster())
++   {
++      if (mbRasterDeferredFrame && mbRasterFrameTicket)
++         mbWaitRasterTicket(mbRasterFrameTicket);
+       draw_raster_lines();
++   }
+    IPPU.PreviousLine = IPPU.CurrentLine;
+ }
+--- a/source/magicbox-raster-worker.c
++++ b/source/magicbox-raster-worker.c
+@@ -1,3 +1,4 @@
++#include "magicbox-window-line.h"
+ #include "../copyright"
+ 
+ #include "snes9x.h"
+@@ -15,7 +16,7 @@
+ 
+ static SBG raster_bg;
+ static CMemory raster_memory;
+-static SLineMatrixData raster_matrices[240];
++extern SLineMatrixData LineMatrixData[240];
+ static uint8_t raster_mode7_depths[2];
+ static uint16_t raster_direct_colours[8][256];
+ static NormalTileRenderer raster_tile, raster_hires;
+@@ -29,6 +30,9 @@
+    InternalPPU ippu;
+    SSettings settings;
+    SLineData lines[240];
++   MBWindowLine windowRows[240];
++   unsigned windowStart, windowEnd;
++   SLineMatrixData matrices[240];
+    uint8_t registers[0x2140];
+    uint8_t vram[0x10000] __attribute__((aligned(4)));
+    uint32_t changed, ticket;
+@@ -40,7 +44,7 @@
+ #define IPPU raster_active->ippu
+ #define Memory raster_memory
+ #define LineData raster_active->lines
+-#define LineMatrixData raster_matrices
++#define LineMatrixData raster_active->matrices
+ #define DirectColourMaps raster_direct_colours
+ #define Mode7Depths raster_mode7_depths
+ #define DrawTilePtr raster_tile
+@@ -99,7 +103,6 @@
+ 
+ extern SBG raster_bg;
+ 
+-extern SLineMatrixData LineMatrixData [240];
+ 
+ extern uint8_t  Mode7Depths [2];
+ 
+@@ -2575,6 +2578,7 @@
+       OffsetShift = 3;
+    }
+ 
++   const uint16_t *fixedRows = SUB_OR_ADD(bg) && GFX.S == GFX.Screen ? GFX.SoccerFixedRows : NULL;
+    for (Y = GFX.StartY; Y <= GFX.EndY; Y += Lines)
+    {
+       uint32_t ScreenLine;
+@@ -2594,6 +2598,16 @@
+ 
+       if (Y + Lines > GFX.EndY)
+          Lines = GFX.EndY + 1 - Y;
++
++      if (fixedRows)
++      {
++         const uint16_t colour = fixedRows[Y];
++         int32_t sameColour = 1;
++         while (sameColour < Lines && fixedRows[Y + sameColour] == colour)
++            ++sameColour;
++         Lines = sameColour;
++         GFX.FixedColour = colour;
++      }
+ 
+       VirtAlign <<= 3;
+       ScreenLine = (VOffset + Y) >> OffsetShift;
+@@ -3627,7 +3641,10 @@
+       GFX.r2130 |= 2;
+    }
+ 
+-   if (!PPU.ForcedBlanking && ADD_OR_SUB_ON_ANYTHING && (GFX.r2130 & 0x30) != 0x30 && !((GFX.r2130 & 0x30) == 0x10 && IPPU.Clip[1].Count[5] == 0))
++   const bool windowLines = true && raster_active->windowStart <= starty && raster_active->windowEnd > starty;
++
++   if (!PPU.ForcedBlanking && ADD_OR_SUB_ON_ANYTHING && (GFX.r2130 & 0x30) != 0x30 &&
++       (windowLines || !((GFX.r2130 & 0x30) == 0x10 && IPPU.Clip[1].Count[5] == 0)))
+    {
+       ClipData* pClip;
+ 
+@@ -3637,8 +3654,31 @@
+        * colour as depth 1. */
+       pClip = &IPPU.Clip [1];
+ 
++      if (windowLines)
++      {
++         for (unsigned y = starty; y <= endy; ++y)
++         {
++            uint8_t *sub = GFX.SubZBuffer + y * GFX.ZPitch;
++            memset(GFX.ZBuffer + y * GFX.ZPitch, 0, IPPU.RenderedScreenWidth);
++            memset(sub, 0, IPPU.RenderedScreenWidth);
++            const MBWindowLine *line = y < raster_active->windowEnd ? &raster_active->windowRows[y] : NULL;
++            const unsigned count = line ? line->count : pClip->Count[5];
++            if (!count && !(GFX.r2130 & 0x30))
++            {
++               memset(sub, 1, IPPU.RenderedScreenWidth);
++               continue;
++            }
++            for (unsigned i = 0; i < count; ++i)
++            {
++               const unsigned left = line ? line->left[i] : pClip->Left[i][5];
++               const unsigned right = line ? line->right[i] : pClip->Right[i][5];
++               if (right > left)
++                  memset(sub + left, 1, right - left);
++            }
++         }
++      }
+       /* Clear the z-buffer */
+-      if (pClip->Count [5])
++      else if (pClip->Count [5])
+       {
+          /* Colour window enabled. */
+          uint32_t y;
+@@ -3732,9 +3772,16 @@
+          }
+       }
+ 
++      uint16_t fixedRows[240];
++      if (windowLines)
++      {
++         for (unsigned y = starty; y <= endy; ++y)
++            fixedRows[y] = y < raster_active->windowEnd ? raster_active->windowRows[y].fixed : GFX.FixedColour;
++      }
++      GFX.SoccerFixedRows = windowLines ? fixedRows : NULL;
+       GFX.DB = GFX.ZBuffer;
+       const unsigned blended = GFX.r212c & GFX.r2131 & 31;
+-      mbUseFixedPalette = blended && PPU.BGMode <= 1 && !IPPU.HalfWidthPixels &&
++      mbUseFixedPalette = !windowLines && blended && PPU.BGMode <= 1 && !IPPU.HalfWidthPixels &&
+                           !IPPU.DoubleWidthPixels && !IPPU.DoubleHeightPixels &&
+                           !IPPU.Interlace && IPPU.RenderedScreenWidth == 256 &&
+                           !ANYTHING_ON_SUB && !IPPU.Clip[1].Count[5];
+@@ -3757,7 +3804,10 @@
+          }
+          mbPrepareFixedPalette(mode, GFX.FixedColour, banks);
+       }
++      const uint32_t fixedBeforeLayers = GFX.FixedColour;
+       RenderScreen(GFX.Screen, false, false, MAIN_SCREEN_DEPTH);
++      GFX.FixedColour = fixedBeforeLayers;
++      GFX.SoccerFixedRows = NULL;
+       const bool packed_backdrop = mbUseFixedPalette && !IPPU.Clip[0].Count[5] &&
+                                    !(((uintptr_t)GFX.Screen | (uintptr_t)GFX.ZBuffer | GFX.Pitch2 | GFX.ZPitch) & 3);
+       mbUseFixedPalette = false;
+@@ -3776,6 +3826,7 @@
+          for (y = starty; y <= endy; y++)
+          {
+             uint32_t b;
++            const uint16_t fixed = windowLines ? fixedRows[y] : GFX.FixedColour;
+             if (!(Count = pClip->Count [5]))
+             {
+                Left = 0;
+@@ -3802,7 +3853,7 @@
+                      uint8_t* d = GFX.ZBuffer + y * GFX.ZPitch;
+                      uint8_t* s = GFX.SubZBuffer + y * GFX.ZPitch + Left;
+                      uint8_t* e = d + Right;
+-                     uint16_t back_fixed = COLOR_SUB(back, GFX.FixedColour);
++                     uint16_t back_fixed = COLOR_SUB(back, fixed);
+ 
+                      d += Left;
+                      while (d < e)
+@@ -3831,7 +3882,7 @@
+                      uint8_t* s = GFX.SubZBuffer + y * GFX.ZPitch + Left;
+                      uint8_t* d = GFX.ZBuffer + y * GFX.ZPitch;
+                      uint8_t* e = d + Right;
+-                     uint16_t back_fixed = COLOR_SUB(back, GFX.FixedColour);
++                     uint16_t back_fixed = COLOR_SUB(back, fixed);
+ 
+                      d += Left;
+                      while (d < e)
+@@ -3860,7 +3911,7 @@
+                   uint8_t* d = GFX.ZBuffer + y * GFX.ZPitch;
+                   uint8_t* s = GFX.SubZBuffer + y * GFX.ZPitch + Left;
+                   uint8_t* e = d + Right;
+-                  uint16_t back_fixed = COLOR_ADD(back, GFX.FixedColour);
++                  uint16_t back_fixed = COLOR_ADD(back, fixed);
+                   d += Left;
+                   while (d < e)
+                   {
+@@ -3887,7 +3938,7 @@
+                   uint8_t* d = GFX.ZBuffer + y * GFX.ZPitch;
+                   uint8_t* s = GFX.SubZBuffer + y * GFX.ZPitch + Left;
+                   uint8_t* e = d + Right;
+-                  uint16_t back_fixed = COLOR_ADD(back, GFX.FixedColour);
++                  uint16_t back_fixed = COLOR_ADD(back, fixed);
+                   d += Left;
+                   while (d < e)
+                   {
+@@ -3930,7 +3981,7 @@
+                               if (*s != 1)
+                                  *p = *(p + GFX.Delta);
+                               else
+-                                 *p = GFX.FixedColour;
++                                 *p = fixed;
+                            }
+                            else
+                               *p = (uint16_t) back;
+@@ -4173,7 +4224,7 @@
+    const SGFX *gfx = &snapshot->gfx;
+    const SPPU *ppu = &snapshot->ppu;
+    const InternalPPU *ippu = &snapshot->ippu;
+-   if (gfx->StartY || gfx->EndY != SNES_HEIGHT - 1 || ppu->ScreenHeight != SNES_HEIGHT ||
++   if (snapshot->windowEnd || ppu->BGMode == 7 || gfx->StartY || gfx->EndY != SNES_HEIGHT - 1 || ppu->ScreenHeight != SNES_HEIGHT ||
+        ippu->RenderedScreenHeight != SNES_HEIGHT || gfx->Pseudo ||
+        gfx->Pitch != gfx->RealPitch || gfx->Pitch2 != gfx->RealPitch ||
+        gfx->PPL != gfx->RealPitch / 2 || gfx->ZPitch != gfx->RealPitch / 2 ||
+@@ -4307,6 +4358,8 @@
+    return NULL;
+ }
+ 
++extern void mbCopySoccerWindows(MBWindowLine *rows, unsigned *first, unsigned *end);
++
+ static void capture_raster_snapshot(unsigned selected)
+ {
+    RasterSnapshot *snapshot = &raster_slots[selected];
+@@ -4341,6 +4394,9 @@
+    snapshot->ippu = IPPU;
+    snapshot->settings = Settings;
+    memcpy(snapshot->lines, LineData, sizeof(snapshot->lines));
++   mbCopySoccerWindows(snapshot->windowRows, &snapshot->windowStart, &snapshot->windowEnd);
++   if (PPU.BGMode == 7)
++      memcpy(snapshot->matrices, LineMatrixData, sizeof(snapshot->matrices));
+    memcpy(snapshot->registers + 0x212c, Memory.FillRAM + 0x212c, 8);
+    gfx->SubScreen = raster_subscreen + 32;
+    gfx->ZBuffer = raster_depth[0] + 32;
+@@ -4363,7 +4419,7 @@
+ bool mbQueueRaster(void)
+ {
+    unsigned selected;
+-   if (raster_failed || PPU.BGMode > 4 || IPPU.Interlace || IPPU.DoubleHeightPixels ||
++   if (raster_failed || (PPU.BGMode > 4 && PPU.BGMode != 7) || IPPU.Interlace || IPPU.DoubleHeightPixels ||
+        IPPU.DoubleWidthPixels || IPPU.HalfWidthPixels || IPPU.RenderedScreenWidth != 256 ||
+        GFX.StartY >= GFX.EndY || GFX.EndY > 232 || GFX.EndY - GFX.StartY < 7 || PPU.ForcedBlanking)
+       return false;
+--- a/libretro.c
++++ b/libretro.c
+@@ -473,8 +473,14 @@
+ extern unsigned mbDraculaDispatches;
+ extern unsigned mbArcadePollDispatches;
+ 
++#include <stdio.h>
++extern unsigned mbSoccerColourWindowWrites(void);
++extern unsigned mbSoccerFixedColourWrites(void);
++
+ void retro_deinit(void)
+ {
++   fprintf(stderr, "SNES_SOCCER_WINDOW_LINES %u\n", mbSoccerColourWindowWrites());
++   fprintf(stderr, "SNES_SOCCER_FIXED_ROWS %u\n", mbSoccerFixedColourWrites());
+    fprintf(stderr, "SNES_DRACULA_DISPATCHES %u\n", mbDraculaDispatches);
+    fprintf(stderr, "SNES_ARCADE_POLL_DISPATCHES %u\n", mbArcadePollDispatches);
+    mbFinishRaster();
+--- a/source/gfx.h
++++ b/source/gfx.h
+@@ -51,6 +51,7 @@
+    uint8_t     Z1;         /* Depth for comparison */
+    uint8_t     Z2;         /* Depth to save */
+    uint32_t    FixedColour;
++   const uint16_t *SoccerFixedRows;
+    uint32_t    StartY;
+    uint32_t    EndY;
+    ClipData*   pCurrentClip;
+--- a/source/ppu.c
++++ b/source/ppu.c
+@@ -143,6 +143,9 @@
+ /* S9xSetPPU()                                                                */
+ /* This function sets a PPU Register to a specific byte                       */
+ /******************************************************************************/
++extern bool mbDeferMysteryColourWindow(void);
++extern bool mbDeferSoccerFixedColour(void);
++
+ void S9xSetPPU(uint8_t Byte, uint16_t Address)
+ {
+    if (Address <= 0x2183)
+@@ -430,7 +433,8 @@
+       case 0x2126: /* Window 1 left position */
+          if (Byte != Memory.FillRAM [0x2126])
+          {
+-            FLUSH_REDRAW();
++            if (!mbDeferMysteryColourWindow())
++               FLUSH_REDRAW();
+             PPU.Window1Left = Byte;
+             PPU.RecomputeClipWindows = true;
+          }
+@@ -446,7 +450,8 @@
+       case 0x2128: /* Window 2 left position */
+          if (Byte != Memory.FillRAM [0x2128])
+          {
+-            FLUSH_REDRAW();
++            if (!mbDeferMysteryColourWindow())
++               FLUSH_REDRAW();
+             PPU.Window2Left = Byte;
+             PPU.RecomputeClipWindows = true;
+          }
+@@ -517,7 +522,8 @@
+       case 0x2132:
+          if (Byte != Memory.FillRAM [0x2132])
+          {
+-            FLUSH_REDRAW();
++            if (!mbDeferSoccerFixedColour())
++               FLUSH_REDRAW();
+             /* Colour data for fixed colour addition/subtraction */
+             if (Byte & 0x80)
+                PPU.FixedColourBlue = Byte & 0x1f;
+--- a/source/magicbox-window-line.h
++++ b/source/magicbox-window-line.h
+@@ -0,0 +1,8 @@
++#include <stdint.h>
++
++typedef struct
++{
++   uint16_t left[6], right[6];
++   uint16_t fixed;
++   uint8_t count;
++} MBWindowLine;

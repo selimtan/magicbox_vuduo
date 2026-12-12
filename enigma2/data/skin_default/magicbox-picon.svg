@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="100" height="60" viewBox="0 0 100 60">
+  <rect width="100" height="60" rx="6" fill="#07142f"/>
+  <path d="M38 13 L50 6 L62 13 V27 L50 34 L38 27 Z M38 13 L50 20 L62 13 M50 20 V34" stroke="#3ee8ff" fill="none" stroke-width="1.5" stroke-linejoin="round"/>
+  <text x="50" y="48" text-anchor="middle" font-family="DejaVu Sans, sans-serif" font-size="11" font-weight="bold" fill="#edf6ff">Magic Box OS</text>
+</svg>

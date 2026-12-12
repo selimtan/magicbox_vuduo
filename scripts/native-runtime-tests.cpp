@@ -1,5 +1,6 @@
 /* Real native configuration and authorization tests; no Python runtime. */
 #include <lib/magicbox/config.h>
+#include <lib/magicbox/frontpanel.h>
 #include <lib/magicbox/utf8.h>
 #include <lib/magicbox/keyboard.h>
 #include <lib/magicbox/schedule.h>
@@ -31,6 +32,12 @@ int main() {
 	assert(settings.get("config.EMC.movie_homepath") == "/media/private/example");
 	assert(settings.get("config.unknown") == "preserve");
 	assert(settings.get("config.other") == "value");
+	const char *scanlines = "config.magicbox.games.scanlines";
+	assert(!settings.boolean(scanlines));
+	settings.update({{scanlines, "True"}});
+	assert(MagicBox::Settings(path).boolean(scanlines));
+	settings.update({{scanlines, "False"}});
+	assert(!MagicBox::Settings(path).boolean(scanlines));
 	struct stat mode{}; assert(stat(path.c_str(), &mode) == 0 && (mode.st_mode & 0777) == 0600);
 	bool refused = false;
 	try { settings.update({{"config.bad", "text\nconfig.volume=0"}}); } catch (const std::runtime_error&) { refused = true; }
@@ -45,6 +52,26 @@ int main() {
 	assert(MagicBox::repairUTF8("a\xed\xa0\x80" "b",5)=="ab");
 	assert(MagicBox::repairUTF8("a\xf4\x90\x80\x80" "b",6)=="ab");
 	assert(MagicBox::repairUTF8("a\xe2\x82",3)=="a");
+	MagicBox::FrontPanelText panel;
+	assert(panel.setTitle("", "\tİzmir Şükrü\n"));
+	assert(panel.frame() == "Izmir Sukru     " && !panel.scrolls());
+	assert(!panel.setTitle("", "\tİzmir Şükrü\n"));
+	assert(panel.setTitle("", "Kıyı Türkçe"));
+	assert(panel.frame() == "Kiyi Turkce     ");
+	assert(panel.setTitle("", "Street Fighter II"));
+	assert(panel.frame() == "Street Fighter I" && panel.scrolls() && panel.atEdge());
+	panel.advance();
+	assert(panel.frame() == "treet Fighter II" && panel.atEdge());
+	assert(!panel.setTitle("", "Street Fighter II") && panel.frame() == "treet Fighter II");
+	panel.advance();
+	assert(panel.frame() == "Street Fighter I");
+	assert(panel.setTitle("RADYO", "Kral FM") && panel.frame() == "RADYO: Kral FM  " && !panel.scrolls());
+	assert(panel.setTitle("GAMES", "1941 - Counter Attack"));
+	assert(panel.frame() == "GAMES: 1941 - Co" && panel.scrolls() && panel.atEdge());
+	panel.advance();
+	assert(panel.frame() == "GAMES: 941 - Cou" && !panel.atEdge());
+	assert(!panel.setTitle("GAMES", "1941 - Counter Attack") && panel.frame() == "GAMES: 941 - Cou");
+	assert(panel.setTitle("RADYO", "") && panel.frame() == "RADYO           " && !panel.scrolls());
 	const auto keyboard=MagicBox::keyboardCharacters(false)+MagicBox::keyboardCharacters(true);
 	for(int code=32;code<127;++code)assert(keyboard.find(static_cast<char>(code))!=std::string::npos);
 	setenv("TZ","UTC",1);tzset();

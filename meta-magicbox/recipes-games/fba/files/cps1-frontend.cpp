@@ -4,9 +4,13 @@ extern "C" {extern int MBTaskPollEnabled;}
 /* Native libretro host for Magic Box. SPDX-License-Identifier: GPL-2.0-or-later */
 #include "libretro.h"
 #include "gameprotocol.h"
+#include "gamepad.h"
 #include "core-video.h"
+#include "src/burn/drv/capcom/cps1-draw-pipeline.h"
+#define MAGICBOX_CPS1_PACKED_PORTRAIT 1
 #include "magicbox_async_display.h"
 #include "magicbox_resample.h"
+#include "magicbox_audioclock.h"
 #include <algorithm>
 #include <chrono>
 #include <cerrno>
@@ -93,6 +97,15 @@ bool environment(unsigned command, void *data) {
     default: return false;
     }
 }
+uint16_t *acquirePipelineVideo(unsigned sequence) {
+    return reinterpret_cast<uint16_t *>(directDisplay->directRGB565(MBCps::width, MBCps::height, sequence));
+}
+void pipelineVideo(const uint16_t *pixels, unsigned sequence) {
+    if (!directDisplay->publishDirectRGB565(pixels, MBCps::width, MBCps::height,
+                                            MBCps::width * sizeof(*pixels), sequence))
+        throw std::runtime_error("CPS1 frame queue stopped");
+    shared->videoFrames.fetch_add(1);
+}
 void videoIndexed(const void *data,unsigned width,unsigned height,size_t pitch,const uint32_t *palette,unsigned colors) {
     if(!data||!palette||!width||!height||width>Width||height>Height||pitch<width||!colors||colors>256)
         throw std::runtime_error("Invalid indexed frame with frame skipping disabled");
@@ -101,10 +114,17 @@ void videoIndexed(const void *data,unsigned width,unsigned height,size_t pitch,c
         throw std::runtime_error("Native frame queue stopped");
     shared->videoFrames.fetch_add(1);
 }
+extern "C" void magicboxBindDirectCps1Frame(uint8_t *(*acquire)(unsigned, unsigned));
+uint8_t *acquireCps1Frame(unsigned width, unsigned height) {
+    if (pixelFormat != RETRO_PIXEL_FORMAT_RGB565 || width != 384 || height != 224) return nullptr;
+    return directDisplay->directRGB565(width, height, shared->frames.load() + 1);
+}
 void video(const void *data,unsigned width,unsigned height,size_t pitch) {
     if(!data||!width||!height||width>Width||height>Height)
         throw std::runtime_error("Invalid or missing frame with frame skipping disabled");
-    if(!directDisplay->frame(data,width,height,pitch,pixelFormat,nullptr,shared->frames.load()+1))
+    const auto sequence = shared->frames.load() + 1;
+    if (!directDisplay->publishDirectRGB565(data, width, height, pitch, sequence) &&
+        !directDisplay->frame(data, width, height, pitch, pixelFormat, nullptr, sequence))
         throw std::runtime_error("Native frame queue stopped");
     shared->videoFrames.fetch_add(1);
 }
@@ -123,10 +143,13 @@ class Audio {
     unsigned deviceRate = 48000, periodFrames = 1024;
     double sourceRate = 48000;
     MBResampler resampler;
+    MagicBoxAudio::Clock sourceClock;
+    double audioCPUSeconds=0;
+    static double threadCPU(){timespec t{};clock_gettime(CLOCK_THREAD_CPUTIME_ID,&t);return t.tv_sec+t.tv_nsec/1e9;}
     std::vector<int16_t> converted;
 public:
-    void start(double requestedRate) {
-        sourceRate = requestedRate;
+    void start(double requestedRate,double fps) {
+        sourceRate = requestedRate;sourceClock.configure(requestedRate,fps);
 
         library = dlopen("libasound.so.2", RTLD_NOW | RTLD_LOCAL);
         if (!library) { shared->audioError.store(1); return; }
@@ -171,7 +194,7 @@ public:
         buffer = period * periods;
         success = success && !hw_params_set_buffer_size_near(pcm, hardware, &buffer) && !hw_params(pcm, hardware) &&
             !sw_params_malloc(&software) && !sw_params_current(pcm, software) &&
-            !sw_params_set_start_threshold(pcm, software, period * 6) && !sw_params_set_avail_min(pcm, software, period) &&
+            !sw_params_set_start_threshold(pcm, software, period * 8) && !sw_params_set_avail_min(pcm, software, period) &&
             !sw_params(pcm, software);
         if (hardware && hw_params_free) hw_params_free(hardware);
         if (software && sw_params_free) sw_params_free(software);
@@ -186,7 +209,11 @@ public:
         if (!pcm || value == isPaused) return;
         if (value && drop) drop(pcm);
         if (!value && prepare) prepare(pcm);
-        isPaused = value;
+        isPaused = value;sourceClock.reset();
+    }
+    void frameClock(size_t frames,double seconds){
+        const double rate=sourceClock.frame(frames,seconds+audioCPUSeconds,shared->queuedAudioFrames.load(),periodFrames*8);
+        if(rate>0){sourceRate=rate;resampler.rate(sourceRate,deviceRate);}
     }
     void status() {
         if (pcm && state) shared->pcmState.store(state(pcm));
@@ -208,6 +235,7 @@ public:
         if (!pcm) return frames;
         // Continuous interpolation, within one PCM LSB of the former double path.
         converted.resize((static_cast<size_t>(frames * deviceRate / sourceRate) + 4) * 2);
+        const double cpuBefore=threadCPU();
         const auto outputFrames = resampler.run(data, frames, converted.data());
         size_t done = 0;
         while (done < outputFrames && !interrupted && !shared->stop.load()) {
@@ -218,73 +246,24 @@ public:
             } else if (result) { done += result; shared->pcmFrames.fetch_add(result); }
             else break;
         }
+        audioCPUSeconds=std::max(0.0,threadCPU()-cpuBefore);
         return frames;
     }
     ~Audio() { if (pcm && close) close(pcm); if (library) dlclose(library); }
 };
 std::unique_ptr<Audio> audio;
-size_t samples(const int16_t *data, size_t frames) { return audio->samples(data, frames); }
-void sample(int16_t left, int16_t right) { const int16_t pair[] = {left, right}; samples(pair, 1); }
-struct Pad { int fd = -1; uint32_t buttons = 0; };
-std::vector<Pad> pads;
+std::vector<int16_t> frameAudio;
+size_t samples(const int16_t *data,size_t frames){if(data&&frames)frameAudio.insert(frameAudio.end(),data,data+frames*2);return frames;}
+void sample(int16_t left,int16_t right){frameAudio.push_back(left);frameAudio.push_back(right);}
+MagicBoxPad::Hub pads;
 unsigned inputMask[2]{};
-int button(unsigned code) {
-    switch (code) {
-    case BTN_SOUTH: return RETRO_DEVICE_ID_JOYPAD_B;
-    case BTN_EAST: return RETRO_DEVICE_ID_JOYPAD_A;
-    case BTN_NORTH: return RETRO_DEVICE_ID_JOYPAD_X;
-    case BTN_WEST: return RETRO_DEVICE_ID_JOYPAD_Y;
-    case BTN_TL: return RETRO_DEVICE_ID_JOYPAD_L;
-    case BTN_TR: return RETRO_DEVICE_ID_JOYPAD_R;
-    case BTN_SELECT: return RETRO_DEVICE_ID_JOYPAD_SELECT;
-    case BTN_START: return RETRO_DEVICE_ID_JOYPAD_START;
-    case BTN_DPAD_UP: return RETRO_DEVICE_ID_JOYPAD_UP;
-    case BTN_DPAD_DOWN: return RETRO_DEVICE_ID_JOYPAD_DOWN;
-    case BTN_DPAD_LEFT: return RETRO_DEVICE_ID_JOYPAD_LEFT;
-    case BTN_DPAD_RIGHT: return RETRO_DEVICE_ID_JOYPAD_RIGHT;
-    default: return -1;
-    }
-}
-void findPads() {
-    for (const auto &entry : std::filesystem::directory_iterator("/dev/input")) {
-        if (entry.path().filename().string().rfind("event", 0)) continue;
-        const int fd = ::open(entry.path().c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
-        if (fd < 0) continue;
-        unsigned long bits[(KEY_MAX + 8 * sizeof(long)) / (8 * sizeof(long))]{};
-        const auto test = [&](unsigned bit) { return bits[bit / (8 * sizeof(long))] & (1UL << (bit % (8 * sizeof(long)))); };
-        ioctl(fd, EVIOCGBIT(EV_KEY, sizeof(bits)), bits);
-        if (!test(BTN_GAMEPAD) && !test(BTN_JOYSTICK)) { ::close(fd); continue; }
-        pads.push_back({fd, 0}); if (pads.size() == 2) break;
-    }
-}
+Clock::time_point backHeld{};
 void poll() {
-    for (unsigned player = 0; player < 2; ++player) {
-        inputMask[player] = shared->input[player].load();
-        if (player >= pads.size()) continue;
-        auto &pad = pads[player]; input_event event{};
-        while (::read(pad.fd, &event, sizeof(event)) == sizeof(event)) {
-            if (event.type == EV_KEY) {
-                const int index = button(event.code);
-                if (index >= 0) { if (event.value) pad.buttons |= 1U << index; else pad.buttons &= ~(1U << index); }
-            } else if (event.type == EV_ABS) {
-                int negative = -1, positive = -1;
-                if (event.code == ABS_HAT0X || event.code == ABS_X) { negative = RETRO_DEVICE_ID_JOYPAD_LEFT; positive = RETRO_DEVICE_ID_JOYPAD_RIGHT; }
-                if (event.code == ABS_HAT0Y || event.code == ABS_Y) { negative = RETRO_DEVICE_ID_JOYPAD_UP; positive = RETRO_DEVICE_ID_JOYPAD_DOWN; }
-                if (negative >= 0) {
-                    int value = event.value;
-                    if (event.code == ABS_X || event.code == ABS_Y) {
-                        input_absinfo info{}; if (!ioctl(pad.fd, EVIOCGABS(event.code), &info)) {
-                            int center = (info.minimum + info.maximum) / 2, dead = (info.maximum - info.minimum) / 4;
-                            value = event.value < center - dead ? -1 : event.value > center + dead ? 1 : 0;
-                        }
-                    }
-                    pad.buttons &= ~((1U << negative) | (1U << positive));
-                    if (value) pad.buttons |= 1U << (value < 0 ? negative : positive);
-                }
-            }
-        }
-        inputMask[player] |= pad.buttons;
-    }
+    pads.pollGame(*shared,inputMask,mbPresentInputLagFd);
+    if(pads.mask(0)&(1U<<MagicBoxPad::Back)) {
+        if(backHeld==Clock::time_point{})backHeld=Clock::now();
+        if(Clock::now()-backHeld>=std::chrono::seconds(2))shared->stop.store(1);
+    }else backHeld={};
 }
 int16_t input(unsigned player, unsigned device, unsigned, unsigned id) {
     return player < 2 && device == RETRO_DEVICE_JOYPAD && id < 16 && (inputMask[player] & (1U << id)) ? 1 : 0;
@@ -296,6 +275,7 @@ template<class T> T symbol(void *library, const char *name) {
 }
 }
 extern "C" void magicboxGamePinSound() { mbGamePinCPU(0); }
+extern "C" void magicboxGamePinPainter() { mbGamePinCPU(0); }
 int main(int argc, char **argv) {
     std::map<std::string, std::string> arguments;
     for (int i = 1; i + 1 < argc; i += 2) arguments[argv[i]] = argv[i + 1];
@@ -334,36 +314,71 @@ int main(int argc, char **argv) {
         shared->fps1000.store(av.timing.fps * 1000);
         shared->aspect1000.store((av.geometry.aspect_ratio > 0 ? av.geometry.aspect_ratio : 4.0 / 3.0) * 1000);
         audio = std::make_unique<Audio>();
-        audio->start(av.timing.sample_rate);
+        frameAudio.clear();audio->start(av.timing.sample_rate,av.timing.fps);
         if(shared->audioError.load())throw std::runtime_error("Oyun ses aygıtı başlatılamadı.");
         mbSetPresentLease(std::stoi(arguments.at("--present-fd")),std::stoul(arguments.at("--lease-offset")),std::stoul(arguments.at("--lease-bytes")));
-        directDisplay=std::make_unique<MBAsyncDisplay>();
-        if (std::filesystem::is_directory("/dev/input")) findPads();
+        const bool portrait = shared->rotation.load() == 1;
+        const auto gameId = std::filesystem::path(rom).stem();
+        const bool directRgb = gameId == "cworld2j" || gameId == "megaman" ||
+                               gameId == "mbombrd" || gameId == "slammast" || gameId == "varth";
+        const bool displayPaced = portrait || directRgb;
+        const bool bufferScanlines = gameId == "cawing" || gameId == "mtwins" || gameId == "nemo" || gameId == "knights" || gameId == "cworld2j" || gameId == "slammast";
+        const bool reserve = gameId == "cworld2j" || gameId == "slammast" || gameId == "mtwins" || gameId == "nemo" || gameId == "cawing";
+        directDisplay = std::make_unique<MBAsyncDisplay>(
+            displayPaced ? 12 : 3, portrait, bufferScanlines ? av.timing.fps : 0, bufferScanlines,
+            reserve, reserve ? 58.5 : 0.0);
+        const bool paced = displayPaced || directDisplay->scanlinePacing();
+        if (directDisplay->usesCpu1Input()) fprintf(stderr, "CPS1_SCANLINES_CPU1_INPUT\n");
+        const bool pipelined = (gameId == "cworld2j" || gameId == "slammast" || gameId == "mtwins") && directDisplay->usesCpu1Input() &&
+                               !portrait && pixelFormat == RETRO_PIXEL_FORMAT_RGB565 &&
+                               av.geometry.base_width == MBCps::width && av.geometry.base_height == MBCps::height;
+        if (pipelined) {
+            MBCps::start(acquirePipelineVideo, pipelineVideo);
+            fprintf(stderr, "%s\n", gameId == "slammast" ?
+                "CPS1_SLAMMAST_FRAME_PIPELINE" : gameId == "mtwins" ? "CPS1_MTWINS_FRAME_PIPELINE" :
+                "CPS1_CWORLD_FRAME_PIPELINE");
+        } else if (directRgb) {
+            magicboxBindDirectCps1Frame(acquireCps1Frame);
+        }
+        if (displayPaced) fprintf(stderr, "CPS1_VSYNC_PACED_FIFO capacity=12 direct_rgb=%d\n", directRgb);
+        if (portrait) fprintf(stderr, "CPS1_PORTRAIT_ROTATED\n");
+        pads.poll();
         shared->ready.store(1);
 
         auto start = Clock::now(), next = start;
         const auto period = std::chrono::nanoseconds(static_cast<long long>(1000000000.0 / av.timing.fps));
         while (!interrupted && !shared->stop.load()) {
-            if (shared->paused.load()) { directDisplay->sync(); audio->pause(true); std::this_thread::sleep_for(std::chrono::milliseconds(10)); next = Clock::now(); continue; }
+            if (shared->paused.load()) { poll(); MBCps::wait(); directDisplay->sync(); audio->pause(true); std::this_thread::sleep_for(std::chrono::milliseconds(10)); next = Clock::now(); continue; }
+            const auto workBegin=Clock::now();
             audio->pause(false); audio->status();
             const auto beforeVideo=shared->videoFrames.load();
-            retro_run();
+            frameAudio.clear();retro_run();
+            audio->frameClock(frameAudio.size()/2,std::chrono::duration<double>(Clock::now()-workBegin).count());
+            if(!frameAudio.empty())audio->samples(frameAudio.data(),frameAudio.size()/2);
             if(shared->audioError.load())throw std::runtime_error("Oyun ses aygıtı hata verdi.");
-            if(shared->videoFrames.load()!=beforeVideo+1)throw std::runtime_error("Core frame was skipped or duplicated");
+            const bool once = pipelined ? MBCps::published() == shared->frames.load() + 1
+                                        : shared->videoFrames.load() == beforeVideo + 1;
+            if (!once) throw std::runtime_error("Core frame was skipped or duplicated");
             shared->frames.fetch_add(1);
             shared->durationMs.store(std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - start).count());
-            next += period;
-            if (Clock::now() < next) std::this_thread::sleep_until(next);
-            else if (Clock::now() - next > std::chrono::seconds(1)) next = Clock::now();
+            if (!paced) {
+                next += period;
+                if (Clock::now() < next) std::this_thread::sleep_until(next);
+                else if (Clock::now() - next > std::chrono::seconds(1)) next = Clock::now();
+            }
         }
+        MBCps::wait();
         directDisplay->sync();
+        if (shared->videoFrames.load()!=shared->frames.load()) throw std::runtime_error("CPS1 FIFO did not drain");
+        MBCps::stop();
         fprintf(stderr,"GAME_FIFO_DRAINED frames=%u video=%u\n",shared->frames.load(),shared->videoFrames.load());
         retro_unload_game(); retro_deinit(); result = 0;
     } catch (const std::exception &error) {
         fprintf(stderr, "%s\n", error.what());
         if (shared) std::snprintf(shared->error, sizeof(shared->error), "%s", error.what());
     }
-    for (const auto &pad : pads) ::close(pad.fd);
+    MBCps::stop();
+    pads.close();
     directDisplay.reset();audio.reset(); if (library) dlclose(library);
     if (shared) { shared->exited.store(result + 1); munmap(shared, sizeof(Shared)); }
     if (fd >= 0) ::close(fd);

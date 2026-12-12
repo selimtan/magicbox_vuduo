@@ -1,0 +1,13 @@
+{
+  "display_name": "Magic Box OS",
+  "assets": {
+    "/usr/share/enigma2/radio.mvi": "43a9395a7e8f3e7c95d48cb49f1ca0677551880bb9d59efefb0dddaabeecfa85",
+    "/usr/share/enigma2/black.mvi": "0e2fd1dd67aa423053cb045a716d82cbdc8b08ed1a35000a5aac60428cd6fa1c",
+    "/usr/share/enigma2/skin_default/icons/magicbox-logo.png": "ed36c1f5757f172895d18f9a3f1c991d99c3aa9fff05ef5094cac64586537627",
+    "/usr/share/enigma2/skin_default/screensaverpicture.png": "ed36c1f5757f172895d18f9a3f1c991d99c3aa9fff05ef5094cac64586537627",
+    "/usr/share/enigma2/skin_default/picon_default.png": "277e0d99a39935e78d8613fd27a75d2aae85bee0d134900ada3d3897a9c40c9d",
+    "/usr/share/bootlogo.mvi": "372e491c11f7e68a9c4a4ac57e711c83cca270ac558664ca1ffaee2002409bfc",
+    "/usr/share/enigma2/skin_default/overscan1280x720.png": "508dc44226c5b774e06df149379a2164496a62ad4f5f2916dbbb9e32f474039c",
+    "/usr/share/enigma2/skin_default/overscan1920x1080.png": "1644c3f42bd93ef74135273378f494eac759ff784888a7fec6bc2e9efac15e44"
+  }
+}

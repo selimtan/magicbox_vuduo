@@ -1,0 +1,122 @@
+--- a/source/cpuops.c
++++ b/source/cpuops.c
+@@ -4270,3 +4270,57 @@
+    {OpFAX1},    {OpFB},      {OpFC},      {OpFDM0},    {OpFEM0},
+    {OpFFM0}
+ };
++
++#ifndef SA1_OPCODES
++unsigned mbDraculaDispatches;
++
++static INLINE bool mbDraculaCanContinue(void)
++{
++   if (CPU.Flags || CPU.Cycles >= CPU.NextEvent || !ICPU.CPUExecuting)
++      return false;
++#ifdef LAGFIX
++   if (finishedFrame)
++      return false;
++#endif
++   APU_EXECUTE();
++   return !CPU.Flags;
++}
++
++#define MB_DRACULA_OP(OP) do {               \
++   CPU.PCAtOpcodeStart = CPU.PC++;            \
++   CPU.Cycles += CPU.MemSpeed;               \
++   OP();                                    \
++} while (0)
++
++/* Keep the original bus accesses, APU execution and interrupt boundaries. */
++static INLINE void mbDraculaIdle(void)
++{
++   ++mbDraculaDispatches;
++   MB_DRACULA_OP(OpA9M0);
++   if (!mbDraculaCanContinue()) return;
++   MB_DRACULA_OP(Op5B);
++   if (!mbDraculaCanContinue()) return;
++   MB_DRACULA_OP(OpA5M0);
++   if (!mbDraculaCanContinue()) return;
++   MB_DRACULA_OP(Op65M0);
++   if (!mbDraculaCanContinue()) return;
++   MB_DRACULA_OP(Op85M0);
++   if (!mbDraculaCanContinue()) return;
++   MB_DRACULA_OP(Op80);
++}
++
++static INLINE void mbDraculaCountdown(uint8_t *loop)
++{
++   unsigned steps = 0;
++   ++mbDraculaDispatches;
++   do
++   {
++      MB_DRACULA_OP(Op3AM0);
++      if (!mbDraculaCanContinue()) return;
++      MB_DRACULA_OP(OpD0);
++   } while (++steps < 8 && CPU.PC == loop && mbDraculaCanContinue());
++}
++#undef MB_DRACULA_OP
++
++#include "cpuexec.c"
++#endif
+--- a/source/cpuexec.c
++++ b/source/cpuexec.c
+@@ -307,6 +307,14 @@
+ 
+ void S9xMainLoop_NoSA1_NoSFX()
+ {
++   static const uint8_t idle_program[] = {0xa9, 0x00, 0x00, 0x5b, 0xa5, 0x46,
++                                          0x65, 0x42, 0x85, 0x46, 0x80, 0xf4};
++   static const uint8_t count_program[] = {0x3a, 0xd0, 0xfd};
++   uint8_t *const idle = Memory.ROM + 0xc4;
++   uint8_t *const countdown = Memory.ROM + 0x420;
++   const bool dracula = Memory.CalculatedSize >= 0x423 &&
++      !memcmp(idle, idle_program, sizeof(idle_program)) &&
++      !memcmp(countdown, count_program, sizeof(count_program));
+ #ifdef LAGFIX
+    do
+    {
+@@ -354,9 +362,16 @@
+                break;
+          }
+ 
+-         CPU.PCAtOpcodeStart = CPU.PC;
+-         CPU.Cycles += CPU.MemSpeed;
+-         (*ICPU.S9xOpcodes [*CPU.PC++].S9xOpcode)();
++         if (dracula && ICPU.S9xOpcodes == S9xOpcodesM0X0 && CPU.PC == idle)
++            mbDraculaIdle();
++         else if (dracula && ICPU.S9xOpcodes == S9xOpcodesM0X0 && CPU.PC == countdown)
++            mbDraculaCountdown(countdown);
++         else
++         {
++            CPU.PCAtOpcodeStart = CPU.PC;
++            CPU.Cycles += CPU.MemSpeed;
++            (*ICPU.S9xOpcodes [*CPU.PC++].S9xOpcode)();
++         }
+          DO_HBLANK_CHECK_NoSFX();
+ 
+ #ifdef LAGFIX
+--- a/Makefile.common
++++ b/Makefile.common
+@@ -11,7 +11,6 @@
+ 	$(CORE_DIR)/cheats.c \
+ 	$(CORE_DIR)/clip.c \
+ 	$(CORE_DIR)/cpu.c \
+-	$(CORE_DIR)/cpuexec.c \
+ 	$(CORE_DIR)/cpuops.c \
+ 	$(CORE_DIR)/data.c\
+ 	$(CORE_DIR)/dma.c \
+--- a/libretro.c
++++ b/libretro.c
+@@ -469,8 +469,12 @@
+ void mbExposeRasterVRAM(void);
+ void mbFinishRaster(void);
+ 
++#include <stdio.h>
++extern unsigned mbDraculaDispatches;
++
+ void retro_deinit(void)
+ {
++   fprintf(stderr, "SNES_DRACULA_DISPATCHES %u\n", mbDraculaDispatches);
+    mbFinishRaster();
+    mbReportFixedPalette();
+    if (Settings.SPC7110)

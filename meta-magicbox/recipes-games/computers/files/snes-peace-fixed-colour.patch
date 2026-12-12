@@ -1,0 +1,75 @@
+--- a/source/gfx.c
++++ b/source/gfx.c
+@@ -372,8 +372,36 @@
+    IPPU.DirectColourMapsNeedRebuild = false;
+ }
+ 
++static bool mbPeaceFixedEnabled;
++static unsigned mbPeaceEqualFixedColour;
++
++bool mbPeaceSameFixedColour(uint8_t value)
++{
++   const unsigned intensity = value & 31;
++   if (!mbPeaceFixedEnabled || !IPPU.RenderThisFrame || IPPU.CurrentLine <= IPPU.PreviousLine ||
++       ((value & 0x20) && intensity != PPU.FixedColourRed) ||
++       ((value & 0x40) && intensity != PPU.FixedColourGreen) ||
++       ((value & 0x80) && intensity != PPU.FixedColourBlue))
++      return false;
++   const unsigned end = MIN(IPPU.CurrentLine, PPU.ScreenHeight);
++   if (!end || IPPU.PreviousLine >= (int32_t)end)
++      return false;
++   if (IPPU.OBJChanged)
++      S9xSetupOBJ();
++   PPU.RangeTimeOver |= GFX.OBJLines[end - 1].RTOFlags;
++   ++mbPeaceEqualFixedColour;
++   return true;
++}
++
++unsigned mbPeaceEqualFixedColourWrites(void)
++{
++   return mbPeaceEqualFixedColour;
++}
++
+ void S9xStartScreenRefresh(void)
+ {
++   mbPeaceFixedEnabled = !Settings.PAL && Memory.CalculatedSize == 0x200000 &&
++                         !strncmp(Memory.ROMName, "THE PEACE KEEPERS", 17);
+    if (IPPU.RenderThisFrame)
+    {
+       IPPU.PreviousLine = IPPU.CurrentLine = 0;
+--- a/source/ppu.c
++++ b/source/ppu.c
+@@ -143,6 +143,8 @@
+ /* S9xSetPPU()                                                                */
+ /* This function sets a PPU Register to a specific byte                       */
+ /******************************************************************************/
++extern bool mbPeaceSameFixedColour(uint8_t value);
++
+ void S9xSetPPU(uint8_t Byte, uint16_t Address)
+ {
+    if (Address <= 0x2183)
+@@ -517,7 +519,8 @@
+       case 0x2132:
+          if (Byte != Memory.FillRAM [0x2132])
+          {
+-            FLUSH_REDRAW();
++            if (!mbPeaceSameFixedColour(Byte))
++               FLUSH_REDRAW();
+             /* Colour data for fixed colour addition/subtraction */
+             if (Byte & 0x80)
+                PPU.FixedColourBlue = Byte & 0x1f;
+--- a/libretro.c
++++ b/libretro.c
+@@ -469,8 +469,12 @@
+ void mbExposeRasterVRAM(void);
+ void mbFinishRaster(void);
+ 
++#include <stdio.h>
++extern unsigned mbPeaceEqualFixedColourWrites(void);
++
+ void retro_deinit(void)
+ {
++   fprintf(stderr, "SNES_PEACE_EQUAL_FIXED_COLOUR %u\n", mbPeaceEqualFixedColourWrites());
+    mbFinishRaster();
+    mbReportFixedPalette();
+    if (Settings.SPC7110)

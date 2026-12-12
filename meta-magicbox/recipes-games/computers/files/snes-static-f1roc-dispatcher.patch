@@ -1,0 +1,62 @@
+--- a/frontend.cpp
++++ b/frontend.cpp
+@@ -112,7 +112,7 @@
+     return (primary.parent_path() / "snes2010_libretro.so").string();
+ }
+ 
+-enum class SnesProfile { None, PalStandard, PalDeep, PalDeepPcm, PalRefill, PalRefillPgo, PalRaster51, PalRaster52, PalRasterStartup, RasterSpc, NtscRasterSpcReserve, NtscRasterPeace, NtscDeep, NtscPgo, NtscRefill, NtscRefillPcm, NtscRefillClock, NtscRefillClock16, NtscRaster, NtscRasterStartup, NtscRasterReserve, NtscRasterFrames, NtscRasterPcm, NtscStatic, NtscStaticStartup, NtscStaticSpc, NtscStaticSpcArcade, NtscStaticFifa, NtscStaticWai, NtscStaticMadden, NtscStaticMystery, NtscStaticSa1, NtscStaticSa1Parallel, NtscStaticSa1Pga, NtscRasterReuse, NtscPacked };
++enum class SnesProfile { None, PalStandard, PalDeep, PalDeepPcm, PalRefill, PalRefillPgo, PalRaster51, PalRaster52, PalRasterStartup, RasterSpc, NtscRasterSpcReserve, NtscRasterPeace, NtscDeep, NtscPgo, NtscRefill, NtscRefillPcm, NtscRefillClock, NtscRefillClock16, NtscRaster, NtscRasterStartup, NtscRasterReserve, NtscRasterFrames, NtscRasterPcm, NtscStatic, NtscStaticStartup, NtscStaticSpc, NtscStaticSpcArcade, NtscStaticFifa, NtscStaticWai, NtscStaticMadden, NtscStaticMystery, NtscStaticF1Roc, NtscStaticSa1, NtscStaticSa1Parallel, NtscStaticSa1Pga, NtscRasterReuse, NtscPacked };
+ 
+ SnesProfile snesProfile(const std::filesystem::path &rom, const std::vector<char> &cartridge,
+                         bool pal, std::string &identity) {
+@@ -139,6 +139,7 @@
+     const auto staticWaiEntry = staticEntry + " wai";
+     const auto staticMaddenEntry = staticEntry + " madden";
+     const auto staticMysteryEntry = staticEntry + " mystery";
++    const auto staticF1RocEntry = staticEntry + " f1roc";
+     const auto staticSa1Entry = staticEntry + " sa1";
+     const auto staticSa1ParallelEntry = staticSa1Entry + " parallel";
+     const auto staticSa1PgaEntry = staticSa1Entry + " pga";
+@@ -180,6 +181,7 @@
+         if (!pal && line == staticWaiEntry) return SnesProfile::NtscStaticWai;
+         if (!pal && line == staticMaddenEntry) return SnesProfile::NtscStaticMadden;
+         if (!pal && line == staticMysteryEntry) return SnesProfile::NtscStaticMystery;
++        if (!pal && line == staticF1RocEntry) return SnesProfile::NtscStaticF1Roc;
+         if (!pal && line == staticSa1Entry) return SnesProfile::NtscStaticSa1;
+         if (!pal && line == staticSa1ParallelEntry) return SnesProfile::NtscStaticSa1Parallel;
+         if (!pal && line == staticSa1PgaEntry) return SnesProfile::NtscStaticSa1Pga;
+@@ -694,6 +696,7 @@
+         const bool staticWaiProfile = ntscProfile == SnesProfile::NtscStaticWai;
+         const bool staticMaddenProfile = ntscProfile == SnesProfile::NtscStaticMadden;
+         const bool staticMysteryProfile = ntscProfile == SnesProfile::NtscStaticMystery;
++        const bool staticF1RocProfile = ntscProfile == SnesProfile::NtscStaticF1Roc;
+         const bool staticSa1Profile = ntscProfile == SnesProfile::NtscStaticSa1;
+         const bool staticSa1Parallel = ntscProfile == SnesProfile::NtscStaticSa1Parallel;
+         const bool staticPalBounded = palProfile == SnesProfile::PalRefill &&
+@@ -703,7 +706,7 @@
+                                       !normalSnes && ntscProfile == SnesProfile::NtscStaticSa1Pga;
+         const bool staticProfile = staticPgaProfile || (normalSnes && staticPalBounded) ||
+                                    (normalSnes && (startupProfile || timedSpcProfile || arcadeSpcProfile || staticFifaProfile ||
+-                                                   staticWaiProfile || staticMaddenProfile || staticMysteryProfile || staticSa1Profile || staticSa1Parallel ||
++                                                   staticWaiProfile || staticMaddenProfile || staticMysteryProfile || staticF1RocProfile || staticSa1Profile || staticSa1Parallel ||
+                                                    ntscProfile == SnesProfile::NtscStatic));
+ #ifdef MAGICBOX_STATIC_SNES
+         const bool embeddedCore = staticProfile;
+@@ -727,6 +730,8 @@
+                 runnerName = "magicbox-game-snes-static-madden";
+             else if (staticMysteryProfile)
+                 runnerName = "magicbox-game-snes-static-mystery";
++            else if (staticF1RocProfile)
++                runnerName = "magicbox-game-snes-static-f1roc";
+             else if (arcadeSpcProfile)
+                 runnerName = "magicbox-game-snes-static-spc-arcade";
+             else if (timedSpcProfile)
+@@ -736,7 +741,7 @@
+             const auto runner = requestedCore.parent_path() / runnerName;
+             execv(runner.c_str(), argv);
+             if (startupProfile || timedSpcProfile || arcadeSpcProfile || staticPalBounded || staticSa1Profile ||
+-                staticSa1Parallel || staticPgaProfile || staticFifaProfile || staticWaiProfile || staticMaddenProfile || staticMysteryProfile) {
++                staticSa1Parallel || staticPgaProfile || staticFifaProfile || staticWaiProfile || staticMaddenProfile || staticMysteryProfile || staticF1RocProfile) {
+                 const auto hddRunner = content.parent_path().parent_path().parent_path() /
+                     ".snes-runtime" / runnerName;
+                 execv(hddRunner.c_str(), argv);

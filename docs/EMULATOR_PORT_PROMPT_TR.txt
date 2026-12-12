@@ -2,7 +2,7 @@ BAŞKA BİR VU+ / ENIGMA2 SİSTEMİNE NATIVE ARCADE EMÜLATÖRÜ UYGULAMA PROMPT
 
 Bu metni, aynı ZIP'teki kaynak dosyalarıyla birlikte kullan.
 
-Senin görevin, mevcut Enigma2 yüklü Vu+ cihazımda CPS1, CPS2 ve NeoGeo
+Senin görevin, mevcut Enigma2 yüklü Vu+ cihazımda CPS1, CPS2, NeoGeo ve Sega System 18 / Shadow Dancer
 destekli native bir arcade emülatörü kurmak/geliştirmek ve gerçek cihazda
 doğrulamaktır. Referans projede elde edilmiş optimizasyonları hedef cihazın
 donanımına ve imajına uyarlayarak uygula. Sadece öneri/analiz yazıp bırakma;
@@ -16,7 +16,7 @@ HEDEF BİLGİLERİ
 Bu alanlar referans cihazın bilgileriyle doldurulmuş sayılmaz. Hedef IP ve
 erişim bilgilerini mevcut oturumdan edin; başka bir alıcıya işlem yapma.
 
-REFERANS SONUCU VE KAPSAMI
+ÖNCEKİ REFERANS SONUCU VE KAPSAMI (17 KASIM)
 Referans cihaz orijinal Vu+ Duo / BCM7335'tir; Duo2/Duo 4K değildir.
 OpenPLi 9.2 tabanı, Linux 3.9.6, MIPS32 little-endian/o32/hard-float üzerinde
 normal C++ Games uygulamasında, ses açık ve gerçek donanım yüzey onaylarıyla:
@@ -24,7 +24,8 @@ normal C++ Games uygulamasında, ses açık ve gerçek donanım yüzey onayları
   Street Fighter Alpha / CPS2: 45 s, ortalama 59,62 FPS, min.1 s 57,82 FPS.
   Metal Slug / NeoGeo:         30 s, ortalama 59,50 FPS, min.1 s 52,00 FPS.
 Üç oynanış ölçümünde ALSA underrun sıfırdı. Metal Slug'ın açılışında ayrıca
-13 underrun kaldı; bu sorun çözülmüş değildir. Bu sonuçlar bütün oyunlarda,
+13 underrun vardı. Bu tarihî ölçümdür; güncel ses saatiyle açılış dahil
+sıfır underrun doğrulandı. Bu sonuçlar bütün oyunlarda,
 başka Vu+ modellerinde veya başka imajlarda 60 FPS garantisi değildir.
 Elde edilen kazanç birden çok değişikliğin birleşimidir; her değişikliğe
 ayrı bir yüzde veya iki kat hızlandırma payı uydurma.
@@ -32,8 +33,9 @@ ayrı bir yüzde veya iki kat hızlandırma payı uydurma.
 KESİN İŞLEV VE PERFORMANS ŞARTLARI
 1. SF2, Street Fighter Alpha ve Metal Slug gerçek cihazda, TV'de tam ekran
    (orantı korunarak), gerçek ses çıkışıyla çalışsın. Hedef yaklaşık oyunun
-   özgün 59–60 FPS hızıdır; kabul eşiği ölçülen oynanışta en az 50 FPS ve
-   bir saniyelik ölçüm pencerelerinde de en az 50 FPS olsun.
+   özgün 59–60 FPS hızıdır; kabul eşiği ölçülen oynanışta en az 55 FPS ve
+   bir saniyelik ölçüm pencerelerinde de en az 55 FPS olsun. Doğal PAL
+   Amiga/C64 gibi 50 FPS üreten motorlarda nominal 50 FPS kabul edilir.
 2. VSync her zaman açık olacak. Otomatik/adaptif/sınırlı frameskip dahil
    hiçbir emülasyon karesi atlanmayacak. Hazır kareyi ezmek, yalnız son
    kareyi tutmak ve FPS kazanmak için ses üretimini kapatmak da yasak.
@@ -57,7 +59,7 @@ yedekle; kurulum öncesi/sonrası hash'leri ve geri dönüş yolunu hazırla.
 UYGULANACAK İYİLEŞTİRMELER
 
 A. Çekirdek, bellek erişimi ve derleme
-  - games/upstream.json içindeki sabit revizyonlardan başla. Ekli üç temiz
+  - games/upstream.json içindeki sabit revizyonlardan başla. Dört sabit arcade
     upstream arşivinin SHA256'sını kontrol et. İlgili *-optimized.patch'i
     yalnız doğru çekirdek/revizyona uygula; sessiz fuzz/eksik hunk kabul etme.
   - C68K 68000 ve CZ80 Z80 uyarlamalarını, bellek/port callback'leri,
@@ -218,6 +220,83 @@ DERLEME, KURULUM VE DOĞRULAMA
 SON TESLİM
 Hedef donanım/ABI raporu; uygulanmış kaynak/yamalar; uygun kurulum paketi;
 SHA256 ve geri dönüş talimatı; aynı koşullarda önce/sonra FPS/ses tablosu;
-üç oyunun gerçek görüntüsü; kalan sorunların açık listesi. 50 FPS/VSync/
+üç oyunun gerçek görüntüsü; kalan sorunların açık listesi. 55 FPS/VSync/
 sıfır kare atlama koşullarını geçmeyen sonucu başarılı sayma. Referans
-NeoGeo açılışındaki 13 underrun yeni cihazda ayrıca sınanıp raporlanmalıdır.
+Eski NeoGeo açılışındaki 13 underrun sorununu geri getirme; ölçüm öncesi
+açılış sayacı ile ölçüm içi sayacı ayrı raporla.
+
+Gamepad devamı: native gamepad.h / gamepaddetect.h / gamepadmapping.h ortak
+kodunu, emagicboxgamepad widget'ını ve iki oyunculu evdev yolunu da taşı.
+Games altında ve Settings'te Gamepad Settings olsun. Start 2 saniye -> X'ten
+başlayan eşleme; her kısa bas-bırak -> sonraki tuş; Start 2 saniye -> atomik
+kaydet ve çık; Back/B 2 saniye -> kaydetmeden çık. Analog tetikleri, D-pad ve
+sol analogu, model bazında kalıcı profili, takıp çıkarmayı ve SYN_DROPPED
+sonrası gerçek durum eşitlemesini sınayın. Kumanda ile atla/iptal kurtarma
+yolu kalsın. Güncel paylaşılan oyun protokolü V5'tir; GUI ve ilgili bütün hostlar birlikte
+kurulmalıdır. Logitech F310 XInput için bu depodaki magicbox_xpad yalnız
+orijinal Duo'nun sabit 3.9.6 kernel kaynağıyla derlenir. Diğer cihazlarda kendi
+kernel sürücüsünü kullan; eski xpad X/Y etiketlerinin fiziksel geometriye
+uyup uymadığını gerçek tuşlarla doğrula. Fiziksel tuş testini sanal evdev
+fixture testinden ayrı raporla. Bu giriş değişikliği VSync/FIFO/sıfır kare
+atlama koşullarını gevşetmez.
+
+18 KASIM DEVAMI — AYNI KAYNAĞIN GÜNCEL OPTİMİZASYONLARI
+
+- CPS1 C68K yorumlayıcısında profil tabanlı derleme kullan. Profil ve kökeni
+  games/cores/cps1-c68k.gcda ile cps1-pgo.json içinde. Yalnız bu nesnede
+  -fno-lto -fprofile-use kullanılır. GCC 10.3.0 zorunludur; missing-profile
+  ve coverage-mismatch derleme hatasıdır. CPU kaynağı/derleyici değişince
+  profili yeniden eğit. -fno-gcse gibi önceki özel denemeleri kazanç
+  varsayarak ekleme. QSound'un kalan sentezi CPU0'da raster ile örtüşür;
+  kare API'sinden dönmeden iş parçacığını mutlaka birleştir.
+- Sega için games/sega/Makefile, sega-optimized.patch, sega-frontend.cpp ve
+  sega-pgo.json'u birlikte taşı. Bu sürüm sadece shdancer, shdancer1,
+  shdancerj sunar; farklı Sega sürücülerine otomatik olarak uygulama.
+  68000 -> ses mandalı/NMI komutlarının her birini özgün interleave
+  diliminde kaydet ve aynı sırada Z80'de işle. CPU0, Z80 + RF5C68 + iki
+  YM3438'i işlerken CPU1 aynı karenin rasterini çizer. Sonunda join edilir.
+  Emüle CPU saatleri, ses örnek sayıları ve 368 dilim değiştirilmez.
+- Sega döşeme belleği değişikliklerini her katman için ayrı bitset ile
+  izle. Aynı fiziksel sayfanın birden fazla görünümünü, pasif alternatif
+  katmanları, banka/palet değişimini ve state restore iptalini koru.
+  Sayfa başına 2048 niteliği her değişiklikte baştan tarama. Boş/saydam
+  pikseller için eski doğru fallback kalsın; bütün görünür kare çizilir.
+- 8 MHz Z80 için timer ticks/cycle oranı tam 256'dır. İşaretli tam sayı
+  bölmesinin yuvarlamasını ve diğer saatlerin genel yolunu koru.
+  YM timer durumunu bekleyen IN/RRA/JR döngüsü yalnız sınırlandırılmış
+  Z80 çalıştırma aralığında birleştirilir; zamanlayıcı sınırını geçme.
+  Busy flag'in son okuma zamanı, kesmeler, A/F/PC ve yenileme sayacı
+  referansla eşit kalır. scripts/native-z80-poll-tests.cpp 129600 farklı
+  zaman/IRQ/busy-expiry durumunu MIPS üzerinde karşılaştırır.
+- Sega C68K ve CZ80 profilleri de GCC 10.3.0 ile eşleşmelidir. Kaynak PCM
+  ve bütün görüntü 750 karede önceki sürümle birebir karşılaştırılmıştır;
+  bu QEMU karşılaştırması gerçek alıcı FPS testi değildir.
+- games/magicbox_audioclock.h kaynak PCM'i oyun temposuna ve ALSA kuyruğuna
+  uyarlar. Düşük FPS'de sesin temposu/perdesi oyunla birlikte yavaşlar;
+  bu FPS artışı sayılmaz. Kaynak PCM atılmaz. Sega 12 x 1024 örneklik
+  (~256 ms) kuyrukla başlar; zorunlu 32768 örneklik tamponun tümünü
+  doldurarak gecikmeyi büyütme. Diğer üç arcade hostunun ayarı ayrıdır.
+- Amiga/C64 de yerleşik motorlardır; ayrı kullanıcı eklentisi/RetroArch
+  launcher kurma. games/computers ve tariflerini taşı. A500/OCS/ADF ile
+  C64 D64/T64 kapsamını AGA veya genel LHA desteği diye sunma. Kullanıcı
+  ROM/firmware'ini kaynak depoya ekleme; özel imaj girdisini kullan.
+- Giana Sisters WHDLoad içeriği için 2 MiB chip + 1.5 MiB slow RAM gerekir.
+  games/computers/startpoints.tsv'nin 7200 karelik ilk resim profilini
+  kullan. Klavye tuşu 0 devre dışıdır; Space gönderip oyunu duraklatma.
+  İlk OK/Start ateş, sonraki seçim sola karşılık gelir; A ateş tuşudur ve
+  Get Ready'den oyuna geçirir. Başlangıç kaydını hedef cihazın gerçek
+  dosya yolunda oluştur; yeniden açıp oynanışa geçildiğini ayrıca sınayın.
+  Yalnız Get Ready/siyah görüntü üzerinde FPS saymak kabul değildir.
+- Yeniden kurulabilirlik için yalnız özel SDK dizinini kopyalamak yetmez:
+  tarif, native yama, profil girdisi, sürüm ve derlenmiş kaynak hash'leri
+  eşleşmelidir. sync-native-layer.py, host kontrolü, dondurulmuş paket,
+  collect-native.py ve geri dönüşlü kurulum sırasını koru. Hedef modelin
+  kendi kernel/BSP/NEXUS ABI'sini doğrula; Duo modülünü başka modele yükleme.
+
+Son Sega ses optimizasyonu: magicbox_ymclock.h, YM busy durumunun kayan
+nokta sonlanma sınırını bir tam sayı çevrim eşiğine önbellekler. Aynı
+durum/zaman tabanı için tekrar tekrar çift duyarlıklı bölme yapılmaz.
+Kaynak sesin zamanı ve PCM örnekleri değişmez. Native YM clock testi
+361805 kayan nokta sınırını hem host hem MIPS üzerinde karşılaştırır.
+Bu önbelleği yalnız doğrulanmış 8 MHz System18 saatinde kullan; diğer
+saatler ve sıra dışı değerler özgün hesap yoluna dönmelidir.

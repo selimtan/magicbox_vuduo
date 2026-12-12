@@ -1,0 +1,380 @@
+--- a/source/sa1cpu.c
++++ b/source/sa1cpu.c
+@@ -9,8 +9,29 @@
+ #define CPU SA1
+ #define ICPU SA1
+ 
+-#define S9xGetByte S9xSA1GetByte
+-#define S9xGetWord S9xSA1GetWord
++static inline uint8_t mbSA1ReadByte(uint32_t address)
++{
++   const uint8_t *mapped = SA1.Map[(address >> MEMMAP_SHIFT) & MEMMAP_MASK];
++   if ((uintptr_t)mapped >= MAP_LAST)
++      return mapped[address & 0xffff];
++   return S9xSA1GetByte(address);
++}
++
++static inline uint16_t mbSA1ReadWord(uint32_t address)
++{
++   const uint8_t *mapped = SA1.Map[(address >> MEMMAP_SHIFT) & MEMMAP_MASK];
++   const unsigned offset = address & 0xffff;
++   if ((uintptr_t)mapped >= MAP_LAST && (offset & (MEMMAP_BLOCK_SIZE - 1)) != MEMMAP_BLOCK_SIZE - 1)
++   {
++      const uint8_t low = mapped[offset];
++      OpenBus = low;
++      return low | (uint16_t)(mapped[offset + 1] << 8);
++   }
++   return S9xSA1GetWord(address);
++}
++
++#define S9xGetByte mbSA1ReadByte
++#define S9xGetWord mbSA1ReadWord
+ #define S9xSetByte S9xSA1SetByte
+ #define S9xSetWord S9xSA1SetWord
+ #define S9xSetPCBase S9xSA1SetPCBase
+@@ -51,6 +72,186 @@
+ 
+ #include "cpuops.c"
+ 
++
++static bool kirby_polls, mario_poll, power_rangers_poll;
++static unsigned sa1_poll_batches;
++
++void mbEnableSa1Polls(bool enable)
++{
++   static const uint8_t kirby[] = {0xad, 0xa4, 0x72, 0xf0, 0xfb};
++   static const uint8_t mario[] = {0xa5, 0x00, 0xf0, 0xfc};
++   static const uint8_t power_rangers[] = {0xae, 0x00, 0x30, 0xfc, 0xa1, 0x98, 0x80, 0xf8, 0xad, 0x98, 0xb1, 0x98, 0xe6, 0x98, 0xee, 0x98, 0xf8, 0x98, 0xae, 0x98, 0x60};
++   power_rangers_poll = enable && Settings.SA1 && Memory.CalculatedSize >= 0x18ae &&
++                        !memcmp(Memory.ROM + 0x1899, power_rangers, sizeof(power_rangers));
++   kirby_polls = enable && Settings.SA1 && Memory.CalculatedSize >= 0x2972 &&
++                 !memcmp(Memory.ROM + 0x2d4, kirby, sizeof(kirby)) &&
++                 !memcmp(Memory.ROM + 0x296d, kirby, sizeof(kirby));
++   mario_poll = enable && Settings.SA1 && Memory.CalculatedSize >= 0x8173 &&
++                !memcmp(Memory.ROM + 0x816f, mario, sizeof(mario));
++}
++
++static inline bool mbFinishSa1Poll(uint8_t *start, unsigned load_length, uint32_t address,
++                                  SOpcodes *table)
++{
++   uint8_t *const branch = start + load_length;
++   const bool first_is_branch = SA1.PC == branch;
++   const uintptr_t target = (uintptr_t)start - (uintptr_t)SA1.PCBase;
++   const unsigned offset = address & 0xffff;
++   const uint8_t *const mapped = SA1.Map[(address >> MEMMAP_SHIFT) & MEMMAP_MASK];
++   const bool word = load_length == 3;
++   if ((!first_is_branch && SA1.PC != start) || SA1.S9xOpcodes != table ||
++       target > 0xffff - load_length - 2 || (first_is_branch && !SA1CheckZero()) ||
++       (uintptr_t)mapped < MAP_LAST || mapped[offset] ||
++       (word && ((offset & MEMMAP_MASK) == MEMMAP_MASK || mapped[offset + 1])))
++      return false;
++
++   ++sa1_poll_batches;
++   /* The first branch can stop SA-1 before it executes any loads. */
++   if (first_is_branch)
++   {
++      SA1.PCAtOpcodeStart = branch;
++      SA1.PC = start;
++      OpAddress = (uint32_t)target;
++      CPUShutdown();
++      if (!SA1.Executing)
++         return true;
++   }
++   if (word)
++      SA1.Registers.A.W = 0;
++   else
++      SA1.Registers.AL = 0;
++   SA1._Zero = 0;
++   SA1._Negative = 0;
++   OpenBus = 0;
++   SA1.PCAtOpcodeStart = branch;
++   SA1.PC = start;
++   OpAddress = (uint32_t)target;
++   CPUShutdown();
++   if (!first_is_branch && SA1.Executing)
++   {
++      /* LDA, BEQ, LDA, with the same RAM still visible for this budget. */
++      SA1.PCAtOpcodeStart = start;
++      SA1.PC = branch;
++      OpAddress = address;
++   }
++   return true;
++}
++
++static inline bool mbDispatchSa1Poll(void)
++{
++   uint8_t *const rom = Memory.ROM;
++   const uintptr_t offset = (uintptr_t)SA1.PC - (uintptr_t)rom;
++   if (kirby_polls)
++   {
++      uint8_t *start;
++      switch (offset)
++      {
++         case 0x2d4: case 0x2d7: start = rom + 0x2d4; break;
++         case 0x296d: case 0x2970: start = rom + 0x296d; break;
++         default: return false;
++      }
++      return mbFinishSa1Poll(start, 3, SA1.ShiftedDB + 0x72a4, S9xSA1OpcodesM0X0);
++   }
++   if (mario_poll && (offset == 0x816f || offset == 0x8171))
++      return mbFinishSa1Poll(rom + 0x816f, 2, SA1.Registers.D.W, S9xSA1OpcodesM1X0);
++   return false;
++}
++
++unsigned mbSa1PollBatches(void)
++{
++   return sa1_poll_batches;
++}
++
++unsigned mbPowerRangersEmptyCommands;
++
++static inline bool mbPowerRangersEmptyCommand(uint8_t *rom, bool load)
++{
++   const uint16_t stack = SA1.Registers.S.W;
++   uint8_t *const iram = Memory.FillRAM + 0x3000;
++   if (SA1.ShiftedPB || SA1.ShiftedDB || SA1.Map[3] != Memory.FillRAM ||
++       SA1.PC != SA1.PCBase + (load ? 0x9899 : 0x989c) || SA1.Map[9] != SA1.PCBase ||
++       stack <= 0x6000 || stack > 0x6fff || !SA1.BWRAM ||
++       SA1.Map[6] != (uint8_t *)MAP_BWRAM || SA1.WriteMap[6] != (uint8_t *)MAP_BWRAM ||
++       (load ? iram[0] || iram[1] : SA1.Registers.X.W != 0))
++      return false;
++
++   /* LDX $3000, JSR ($98a1,X), and the matched RTS at $98ad. Keep the bus
++    * value and the stack writes even though RTS immediately reads them back. */
++   if (load)
++   {
++      SA1.Registers.X.W = 0;
++      SetZN16(0);
++   }
++   OpAddress = 0x98ad;
++   OpenBus = 0xad;
++   SA1.BWRAM[stack - 0x6000] = 0x98;
++   SA1.BWRAM[stack - 0x6001] = 0x9e;
++   SA1.Registers.PC = 0x989e;
++   SA1.PCAtOpcodeStart = rom + 0x18ad;
++   SA1.PC = rom + 0x189f;
++   ++mbPowerRangersEmptyCommands;
++   return true;
++}
++
++static inline int32_t mbPowerRangersDispatch(void)
++{
++   uint8_t *const rom = Memory.ROM;
++   if (SA1.S9xOpcodes != S9xSA1OpcodesM0X0)
++      return 0;
++   switch ((uintptr_t)SA1.PC - (uintptr_t)rom)
++   {
++      case 0x1899:
++         if (mbPowerRangersEmptyCommand(rom, true)) return 3;
++         SA1.PCAtOpcodeStart = SA1.PC++;
++         OpAEX0();
++         if (!SA1.Executing || SA1.PC != rom + 0x189c) return 1;
++         SA1.PCAtOpcodeStart = SA1.PC++;
++         OpFC();
++         if (!SA1.Executing || SA1.PC != rom + 0x18ad) return 2;
++         SA1.PCAtOpcodeStart = SA1.PC++;
++         Op60();
++         return 3;
++      case 0x189c:
++         if (mbPowerRangersEmptyCommand(rom, false))
++         {
++            SA1.PCAtOpcodeStart = SA1.PC++;
++            Op80();
++            return 3;
++         }
++         SA1.PCAtOpcodeStart = SA1.PC++;
++         OpFC();
++         if (!SA1.Executing || SA1.PC != rom + 0x18ad) return 1;
++         SA1.PCAtOpcodeStart = SA1.PC++;
++         Op60();
++         if (!SA1.Executing || SA1.PC != rom + 0x189f) return 2;
++         SA1.PCAtOpcodeStart = SA1.PC++;
++         Op80();
++         return 3;
++      case 0x189f:
++         SA1.PCAtOpcodeStart = SA1.PC++;
++         Op80();
++         if (!SA1.Executing || SA1.PC != rom + 0x1899) return 1;
++         SA1.PCAtOpcodeStart = SA1.PC++;
++         OpAEX0();
++         if (!SA1.Executing || SA1.PC != rom + 0x189c) return 2;
++         SA1.PCAtOpcodeStart = SA1.PC++;
++         OpFC();
++         return 3;
++      case 0x18ad:
++         SA1.PCAtOpcodeStart = SA1.PC++;
++         Op60();
++         if (!SA1.Executing || SA1.PC != rom + 0x189f) return 1;
++         SA1.PCAtOpcodeStart = SA1.PC++;
++         Op80();
++         if (!SA1.Executing || SA1.PC != rom + 0x1899) return 2;
++         SA1.PCAtOpcodeStart = SA1.PC++;
++         OpAEX0();
++         return 3;
++      default:
++         return 0;
++   }
++}
++
+ void S9xSA1MainLoop()
+ {
+    int32_t i;
+@@ -71,7 +272,23 @@
+          SA1.Flags &= ~IRQ_PENDING_FLAG;
+    }
+ 
+-   for (i = 0; i < 3 && SA1.Executing; i++)
++   if ((kirby_polls || mario_poll) && SA1.Executing && mbDispatchSa1Poll())
++      return;
++
++   /* SA-1 WAI leaves the program counter at the same opcode. IRQ handling
++    * has already run, so the remaining copies in this budget are identical. */
++   if (SA1.Executing && *SA1.PC == 0xcb)
++   {
++      SA1.PCAtOpcodeStart = SA1.PC;
++      SA1.WaitingForInterrupt = true;
++      ++sa1_poll_batches;
++      return;
++   }
++
++   i = power_rangers_poll && SA1.Executing ? mbPowerRangersDispatch() : 0;
++   if (i == 3)
++      ++sa1_poll_batches;
++   for (; i < 3 && SA1.Executing; i++)
+    {
+       SA1.PCAtOpcodeStart = SA1.PC;
+       (*SA1.S9xOpcodes [*SA1.PC++].S9xOpcode)();
+--- a/source/ppu.c
++++ b/source/ppu.c
+@@ -85,11 +85,33 @@
+    }
+ }
+ 
++struct MBBrightnessPalette
++{
++   bool valid;
++   uint8_t cgram[sizeof(PPU.CGDATA)];
++   uint8_t red[sizeof(IPPU.Red)], green[sizeof(IPPU.Green)], blue[sizeof(IPPU.Blue)];
++   uint16_t pixels[sizeof(IPPU.ScreenColors) / sizeof(IPPU.ScreenColors[0])];
++};
++
++static struct MBBrightnessPalette mbBrightnessPalettes[16];
++unsigned mbBrightnessPaletteHits, mbBrightnessPaletteBuilds;
++
+ void S9xFixColourBrightness()
+ {
+    int32_t i;
+ 
+    IPPU.XB = mul_brightness [PPU.Brightness];
++
++   struct MBBrightnessPalette *const palette = &mbBrightnessPalettes[PPU.Brightness];
++   if (palette->valid && !memcmp(palette->cgram, PPU.CGDATA, sizeof(PPU.CGDATA)))
++   {
++      memcpy(IPPU.Red, palette->red, sizeof(IPPU.Red));
++      memcpy(IPPU.Green, palette->green, sizeof(IPPU.Green));
++      memcpy(IPPU.Blue, palette->blue, sizeof(IPPU.Blue));
++      memcpy(IPPU.ScreenColors, palette->pixels, sizeof(IPPU.ScreenColors));
++      ++mbBrightnessPaletteHits;
++      return;
++   }
+    for (i = 0; i < 256; i++)
+    {
+       IPPU.Red [i] = IPPU.XB [PPU.CGDATA [i] & 0x1f];
+@@ -97,6 +119,13 @@
+       IPPU.Blue [i] = IPPU.XB [(PPU.CGDATA [i] >> 10) & 0x1f];
+       IPPU.ScreenColors [i] = BUILD_PIXEL(IPPU.Red [i], IPPU.Green [i], IPPU.Blue [i]);
+    }
++   memcpy(palette->cgram, PPU.CGDATA, sizeof(PPU.CGDATA));
++   memcpy(palette->red, IPPU.Red, sizeof(IPPU.Red));
++   memcpy(palette->green, IPPU.Green, sizeof(IPPU.Green));
++   memcpy(palette->blue, IPPU.Blue, sizeof(IPPU.Blue));
++   memcpy(palette->pixels, IPPU.ScreenColors, sizeof(IPPU.ScreenColors));
++   palette->valid = true;
++   ++mbBrightnessPaletteBuilds;
+ }
+ 
+ static void S9xSetSuperFX(uint8_t Byte, uint16_t Address)
+--- a/source/ppu.h
++++ b/source/ppu.h
+@@ -49,9 +49,9 @@
+    bool     HalfWidthPixels;
+    int32_t  RenderedScreenHeight;
+    int32_t  RenderedScreenWidth;
+-   uint32_t Red          [256];
+-   uint32_t Green        [256];
+-   uint32_t Blue         [256];
++   uint8_t  Red          [256];
++   uint8_t  Green        [256];
++   uint8_t  Blue         [256];
+    uint8_t* XB;
+    uint16_t ScreenColors [256];
+    int32_t  PreviousLine;
+--- a/source/magicbox-raster-worker.c
++++ b/source/magicbox-raster-worker.c
+@@ -4338,7 +4338,13 @@
+    *gfx = GFX;
+ #endif
+    snapshot->ppu = PPU;
+-   snapshot->ippu = IPPU;
++   /* The raster worker consumes ScreenColors. RGB components are maintained
++    * only by the emulation thread for CGRAM writes. */
++   const size_t first_component = offsetof(InternalPPU, Red);
++   const size_t after_components = offsetof(InternalPPU, XB);
++   memcpy(&snapshot->ippu, &IPPU, first_component);
++   memcpy((uint8_t *)&snapshot->ippu + after_components, (const uint8_t *)&IPPU + after_components,
++          sizeof(IPPU) - after_components);
+    snapshot->settings = Settings;
+    memcpy(snapshot->lines, LineData, sizeof(snapshot->lines));
+    memcpy(snapshot->registers + 0x212c, Memory.FillRAM + 0x212c, 8);
+--- a/libretro.c
++++ b/libretro.c
+@@ -469,8 +469,19 @@
+ void mbExposeRasterVRAM(void);
+ void mbFinishRaster(void);
+ 
++#include <stdio.h>
++extern unsigned mbSa1PollBatches(void);
++
++extern unsigned mbPowerRangersEmptyCommands;
++
++extern unsigned mbBrightnessPaletteHits, mbBrightnessPaletteBuilds;
++
+ void retro_deinit(void)
+ {
++   fprintf(stderr, "SNES_SA1_IDLE_POLLS %u\n", mbSa1PollBatches());
++   fprintf(stderr, "SNES_POWER_EMPTY_SA1_COMMANDS %u\n", mbPowerRangersEmptyCommands);
++   fprintf(stderr, "SNES_BRIGHTNESS_PALETTE hits=%u builds=%u\n",
++           mbBrightnessPaletteHits, mbBrightnessPaletteBuilds);
+    mbFinishRaster();
+    mbReportFixedPalette();
+    if (Settings.SPC7110)
+@@ -1018,8 +1029,12 @@
+    return true;
+ }
+ 
++extern void mbEnableSa1Polls(bool enable);
++extern unsigned mbSa1PollBatches(void);
++
+ void retro_cheat_reset(void)
+ {
++   mbEnableSa1Polls(false);
+    S9xDeleteCheats();
+    S9xApplyCheats();
+ }
+@@ -1028,6 +1043,7 @@
+ 
+ void retro_cheat_set(unsigned index, bool enabled, const char* code)
+ {
++   mbEnableSa1Polls(false);
+    uint32_t address;
+    uint8_t val;
+ 
+@@ -1140,6 +1156,8 @@
+    if (!LoadROM(game->path))
+ #endif
+       return false;
++
++   mbEnableSa1Polls(true);
+ 
+    Settings.FrameTime = (Settings.PAL ? Settings.FrameTimePAL : Settings.FrameTimeNTSC);
+ 

@@ -1,0 +1,18 @@
+--- a/frontend.cpp
++++ b/frontend.cpp
+@@ -701,6 +701,15 @@
+                                 normalCore == requestedCore.string();
+ 
+ #ifndef MAGICBOX_STATIC_SNES
++        const bool staticPalTheme = palProfile == SnesProfile::PalRefill &&
++            cartridgeIdentity == "c0a7e27131a7d8c9ef52a5227329e6de5846c045a9da1f3f84845e3be8e4efba";
++        if (normalSnes && staticPalTheme) {
++            const auto installed = requestedCore.parent_path() / "magicbox-game-snes-static-pal-theme-unoffset";
++            execv(installed.c_str(), argv);
++            const auto live = content.parent_path().parent_path().parent_path() / ".snes-runtime" /
++                "magicbox-game-snes-static-pal-theme-unoffset";
++            execv(live.c_str(), argv);
++        }
+         if (normalSnes && ntscProfile == SnesProfile::NtscStaticCartridge) {
+             const auto name = "magicbox-game-snes-cartridge-" + cartridgeIdentity;
+             const auto installed = requestedCore.parent_path() / name;

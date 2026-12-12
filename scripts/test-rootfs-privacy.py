@@ -55,6 +55,7 @@ with tempfile.TemporaryDirectory(prefix='magicbox-root-privacy-') as temporary:
     reject(archive('private-file.tar.gz', b'{}', filename='./etc/enigma2/magicbox-iptv/account.json'))
     reject(archive('private-nostalji.tar.gz', b'{}', filename='./etc/enigma2/magicbox-nostalji/account.json'))
     reject(archive('favorites.tar.gz', b'{}', filename='./etc/enigma2/magicbox-favorites/favorites.json'))
+    reject(archive('radio-history.tar.gz', b'{}', filename='./etc/enigma2/magicbox-radio/recent.json'))
     reject(archive('game-paths.tar.gz', b'{}', filename='./etc/enigma2/magicbox-games/paths.json'))
     reject(archive('game-rom.tar.gz', b'ROM fixture', filename='./media/hdd/games/roms/cps1/sf2.zip'))
     reject(archive('legacy-plugin.tar.gz', b'fixture', filename='./usr/lib/enigma2/python/Plugins/Extensions/MagicBox/plugin.pyc'))

@@ -1,0 +1,112 @@
+--- a/source/cpuops.c
++++ b/source/cpuops.c
+@@ -4367,6 +4367,70 @@
+    } while (++steps < 8 && CPU.PC == start && mbDraculaCanContinue());
+ }
+ 
++unsigned mbDanyPolls;
++uint64_t mbDanyBatchedPolls;
++
++static INLINE bool mbDanyStableFlags(void)
++{
++   return !CPU.Flags || (CPU.Flags == IRQ_PENDING_FLAG && CheckFlag(IRQ) && CPU.IRQCycleCount == 1);
++}
++
++static INLINE bool mbDanyCanContinue(void)
++{
++   if (!mbDanyStableFlags() || CPU.Cycles >= CPU.NextEvent || !ICPU.CPUExecuting)
++      return false;
++#ifdef LAGFIX
++   if (finishedFrame)
++      return false;
++#endif
++   APU_EXECUTE();
++   return mbDanyStableFlags();
++}
++
++static INLINE bool mbDanyAdvance(uint8_t *start, int32_t cycles)
++{
++   if (CPU.PC != start || cycles <= 0 || CPU.BranchSkip || !mbDanyCanContinue())
++      return false;
++   const bool shutdownPoll = Settings.Shutdown && CPU.WaitAddress == start;
++   if (shutdownPoll && !(CPU.Flags & IRQ_PENDING_FLAG))
++      return false;
++   /* The status poll leaves the SPC ports untouched. */
++   const int32_t boundary = CPU.NextEvent;
++   if (boundary <= CPU.Cycles)
++      return false;
++   const unsigned complete = (boundary - CPU.Cycles - 1) / cycles;
++   if (complete < 2)
++      return false;
++
++   /* The vertical blank bit stays constant before this PPU event.
++    * Keep a final ordinary access to refresh the other status bits. */
++   unsigned skipped = complete - 1;
++   if (shutdownPoll)
++   {
++      /* A pending masked IRQ keeps CPUShutdown in its three-counter cycle. */
++      skipped -= skipped % 3;
++      if (!skipped)
++         return false;
++   }
++   CPU.Cycles += skipped * cycles;
++   mbDanyBatchedPolls += skipped;
++   return mbDanyCanContinue();
++}
++
++static INLINE void mbDanyVblankRise(uint8_t *start)
++{
++   const int32_t before = CPU.Cycles;
++   MB_DRACULA_OP(OpAFM1);
++   if (!mbDanyCanContinue()) return;
++   MB_DRACULA_OP(Op10);
++   ++mbDanyPolls;
++   if (!mbDanyAdvance(start, CPU.Cycles - before))
++      return;
++   MB_DRACULA_OP(OpAFM1);
++   if (!mbDanyCanContinue()) return;
++   MB_DRACULA_OP(Op10);
++}
++
+ #undef MB_DRACULA_OP
+ 
+ #include "cpuexec.c"
+--- a/source/cpuexec.c
++++ b/source/cpuexec.c
+@@ -324,6 +324,10 @@
+       {0xe25, {0xcd, 0x40, 0x21, 0xd0, 0xfb}, PollCompareNotEqual},
+       {0xb03, {0xcd, 0x40, 0x21, 0xd0, 0xfb}, PollCompareNotEqual},
+    };
++   static const uint8_t danyCode[] = {0xaf,0x12,0x42,0,0x10,0xfa,0x6b};
++   uint8_t *const danyWait = Memory.ROM + 8;
++   const bool dany = Settings.PAL && Memory.CalculatedSize == 0x100000 &&
++      !memcmp(Memory.ROM + 0x7fc0, "SUPER DANY", 10) && !memcmp(danyWait, danyCode, sizeof(danyCode));
+    struct { uint8_t *start; enum MBPollingOperation op; } active[3];
+    unsigned active_count = 0;
+    unsigned index;
+@@ -387,6 +391,8 @@
+ 
+          if (dracula && ICPU.S9xOpcodes == S9xOpcodesM0X0 && CPU.PC == idle)
+             mbDraculaIdle();
++         else if (dany && ICPU.S9xOpcodes == S9xOpcodesM1X0 && CPU.PC == danyWait)
++            mbDanyVblankRise(danyWait);
+          else if (dracula && ICPU.S9xOpcodes == S9xOpcodesM0X0 && CPU.PC == countdown)
+             mbDraculaCountdown(countdown);
+          else
+--- a/libretro.c
++++ b/libretro.c
+@@ -473,10 +473,14 @@
+ extern unsigned mbDraculaDispatches;
+ extern unsigned mbArcadePollDispatches;
+ 
++extern unsigned mbDanyPolls;
++extern uint64_t mbDanyBatchedPolls;
++
+ void retro_deinit(void)
+ {
+    fprintf(stderr, "SNES_DRACULA_DISPATCHES %u\n", mbDraculaDispatches);
+    fprintf(stderr, "SNES_ARCADE_POLL_DISPATCHES %u\n", mbArcadePollDispatches);
++   fprintf(stderr, "SNES_DANY_VBLANK %u %llu\n", mbDanyPolls, (unsigned long long)mbDanyBatchedPolls);
+    mbFinishRaster();
+    mbReportFixedPalette();
+    if (Settings.SPC7110)

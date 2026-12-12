@@ -1,0 +1,15 @@
+--- a/magicbox_direct_display.h
++++ b/magicbox_direct_display.h
+@@ -88,6 +88,12 @@
+   require(!ioctl(presenter,command,&frame),"Native GPU/VSync frame acknowledgment");
+   awaiting=ahead;nextSlot^=1;lastSequence=sequence;
+  }
++ uint64_t acknowledgedAt(uint32_t sequence) const {
++  mb_present_status status{};
++  require(!ioctl(presenter,MB_PRESENT_STATUS,&status)&&status.active&&status.last_sequence==sequence,
++          "Read native VSync acknowledgement time");
++  return uint64_t(status.last_sec)*1000000000ULL+status.last_nsec;
++ }
+  void sync(){
+   if(awaiting){
+    require(!ioctl(presenter,MB_PRESENT_DRAIN),"Drain pending hardware VSync");

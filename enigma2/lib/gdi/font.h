@@ -233,7 +233,7 @@ public:
 
 	int tabwidth;
 	int height;
-	Font(fontRenderClass *render, FTC_FaceID faceid, int isize, int tabwidth, int renderflags);
+	Font(fontRenderClass *render, FTC_FaceID faceid, int isize, int tabwidth, int renderflags, int widthPercent);
 	virtual ~Font();
 };
 

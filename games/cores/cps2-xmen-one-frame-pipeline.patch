@@ -1,0 +1,414 @@
+--- a/src/burn/drv/capcom/cps.h
++++ b/src/burn/drv/capcom/cps.h
+@@ -318,7 +318,26 @@
+ extern UINT32 CpstPmsk; // Pixel mask
+ 
+ extern UINT32 *MBDrawPalette;
+-void MBPaintCpsSnapshot(UINT8 *videoRam,UINT32 *colors);
++typedef struct {
++   UINT8 reg[MAX_RASTER+1][0x100];
++   UINT8 frg[MAX_RASTER+1][0x10];
++   INT32 line[MAX_RASTER+2];
++} MBRasterSnapshot;
++
++extern const MBRasterSnapshot *MBDrawRaster;
++static INLINE const UINT8 *MBDrawReg(unsigned slice)
++{
++   return MBDrawRaster?MBDrawRaster->reg[slice]:CpsSaveReg[slice];
++}
++static INLINE const UINT8 *MBDrawFrg(unsigned slice)
++{
++   return MBDrawRaster?MBDrawRaster->frg[slice]:CpsSaveFrg[slice];
++}
++static INLINE const INT32 *MBDrawLines(void)
++{
++   return MBDrawRaster?MBDrawRaster->line:nRasterline;
++}
++void MBPaintCpsSnapshot(UINT8 *videoRam,UINT32 *colors,const MBRasterSnapshot *raster);
+ 
+ static INLINE void CpstSetPal(INT32 nPal)
+ {
+--- a/src/burn/drv/capcom/cps_run.c
++++ b/src/burn/drv/capcom/cps_run.c
+@@ -14,12 +14,41 @@
+ 
+ static int mbParallelPainting;
+ static unsigned mbPaintedFrames;
++static MBRasterSnapshot mbPendingRaster;
++static int mbPipelinedFrame;
++extern int mbNativeCps2Pipeline;
++extern void MBCps2PreparePipelinedFrame(void);
++extern void MBCps2DeliverPipelinedFrame(void);
+ extern void MBSoundStartTask(void (*task)(void));
+ extern void MBSoundWait(void);
+ 
++int MBCps2PipelineAvailable(void)
++{
++   return mbParallelPainting && mbOutputParallel && !bCpsUpdatePalEveryFrame;
++}
++
++void MBCps2DrainPipeline(void)
++{
++   if(!mbPipelinedFrame)return;
++   MBSoundWait();
++   mbPipelinedFrame=0;
++   MBCps2DeliverPipelinedFrame();
++}
++
++static void MBCps2CopyRaster(void)
++{
++   memcpy(mbPendingRaster.line,nRasterline,sizeof(mbPendingRaster.line));
++   unsigned slice=0;
++   do {
++      memcpy(mbPendingRaster.reg[slice],CpsSaveReg[slice],sizeof(mbPendingRaster.reg[slice]));
++      memcpy(mbPendingRaster.frg[slice],CpsSaveFrg[slice],sizeof(mbPendingRaster.frg[slice]));
++      ++slice;
++   } while(slice<MAX_RASTER && nRasterline[slice]);
++}
++
+ static void MBPaintFrame(void)
+ {
+-   MBPaintCpsSnapshot(mbVideoRam,mbVideoColors);
++   MBPaintCpsSnapshot(mbVideoRam,mbVideoColors,mbNativeCps2Pipeline?&mbPendingRaster:NULL);
+ }
+ /* Snapshot every renderer-visible 16 KiB page, including each raster slice
+    and the live palette. Other video RAM cannot be read by CpsDraw. */
+@@ -144,6 +173,7 @@
+ {
+    const char *name = BurnDrvGetTextA(DRV_NAME);
+    mbParallelPainting = name && (!strcmp(name,"xmvsf") || !strcmp(name,"sfa2"));
++   mbPipelinedFrame = 0;
+    mbPaintedFrames = 0;
+ 	SekInit(0, 0x68000);					// Allocate 68000
+ 	
+@@ -316,6 +346,7 @@
+ 	INT32 i;
+ 
+ 	if (CpsReset) {
++		MBCps2DrainPipeline();
+ 		DrvReset();
+ 	}
+ 
+@@ -384,6 +415,12 @@
+ 		SekRun(nNext - SekTotalCycles());				// run cpu
+ 	}
+ 	
++ if(mbNativeCps2Pipeline) {
++  // The preceding painter still owns the old sprite list and output slot.
++  // The next visible CPU phase used only live registers and video RAM.
++  MBCps2DrainPipeline();
++  MBCps2PreparePipelinedFrame();
++ }
+ 	CpsObjGet();										// Get objects
+ 
+ //	nCpsCyclesSegment[0] = (nCpsCycles * nVBlank) / nCpsNumScanlines;
+@@ -408,6 +445,10 @@
+   if (parallelPaint) {
+    // The sprite list and raster registers are stable until the next frame.
+    // Render on the sound worker while this thread finishes 68000 and QSound.
++   if(mbNativeCps2Pipeline) {
++    MBCps2CopyRaster();
++    mbPipelinedFrame=1;
++   }
+    MBSoundStartTask(MBPaintFrame);
+    ++mbPaintedFrames;
+   }
+@@ -419,7 +460,7 @@
+ 	if (!Cps2DisableQSnd) {if(mbOutputParallel && !parallelPaint)MBSoundStart();else QsndEndFrame();}
+ 
+  SekClose();
+- if (parallelPaint) MBSoundWait();
++ if (parallelPaint) { if(!mbNativeCps2Pipeline) MBSoundWait(); }
+  else if(mbDefer) {
+   unsigned char *ram=CpsRam90,*reg=CpsReg,*pal=CpsSavePal;
+   unsigned int *colors=CpsPal;
+--- a/src/burn/drv/capcom/cps_draw.c
++++ b/src/burn/drv/capcom/cps_draw.c
+@@ -11,6 +11,7 @@
+ static INT32 LayerCont;
+ INT32 nStartline, nEndline;
+ INT32 nRasterline[MAX_RASTER + 2];
++const MBRasterSnapshot *MBDrawRaster;
+ 
+ INT32 nCpsLcReg = 0;						// Address of layer controller register
+ INT32 CpsLayEn[6] = {0, 0, 0, 0, 0, 0};	// bits for layer enable
+@@ -112,11 +113,11 @@
+ {
+    // Draw Scroll 1
+    UINT8 *Find;
+-   INT32 nOff = BURN_ENDIAN_SWAP_INT16(*((UINT16 *)(CpsSaveReg[i] + 0x02)));
++   INT32 nOff = BURN_ENDIAN_SWAP_INT16(*((UINT16 *)(MBDrawReg(i) + 0x02)));
+ 
+    // Get scroll coordinates
+-   INT32 nScrX = BURN_ENDIAN_SWAP_INT16(*((UINT16 *)(CpsSaveReg[i] + 0x0c))); // Scroll 1 X
+-   INT32 nScrY = BURN_ENDIAN_SWAP_INT16(*((UINT16 *)(CpsSaveReg[i] + 0x0e))); // Scroll 1 Y
++   INT32 nScrX = BURN_ENDIAN_SWAP_INT16(*((UINT16 *)(MBDrawReg(i) + 0x0c))); // Scroll 1 X
++   INT32 nScrY = BURN_ENDIAN_SWAP_INT16(*((UINT16 *)(MBDrawReg(i) + 0x0e))); // Scroll 1 Y
+ 
+    nScrX += 0x40;
+ 
+@@ -136,14 +137,14 @@
+ {
+    // Draw Scroll 2
+    INT32 n;
+-   INT32 nScr2Off = BURN_ENDIAN_SWAP_INT16(*((UINT16 *)(CpsSaveReg[i] + 0x04)));
++   INT32 nScr2Off = BURN_ENDIAN_SWAP_INT16(*((UINT16 *)(MBDrawReg(i) + 0x04)));
+ 
+    // Get scroll coordinates
+-   nCpsrScrX= BURN_ENDIAN_SWAP_INT16(*((UINT16 *)(CpsSaveReg[i] + 0x10))); // Scroll 2 X
+-   nCpsrScrY= BURN_ENDIAN_SWAP_INT16(*((UINT16 *)(CpsSaveReg[i] + 0x12))); // Scroll 2 Ytess
++   nCpsrScrX= BURN_ENDIAN_SWAP_INT16(*((UINT16 *)(MBDrawReg(i) + 0x10))); // Scroll 2 X
++   nCpsrScrY= BURN_ENDIAN_SWAP_INT16(*((UINT16 *)(MBDrawReg(i) + 0x12))); // Scroll 2 Ytess
+ 
+    // Get row scroll information
+-   n = BURN_ENDIAN_SWAP_INT16(*((UINT16 *)(CpsSaveReg[i] + 0x22)));
++   n = BURN_ENDIAN_SWAP_INT16(*((UINT16 *)(MBDrawReg(i) + 0x22)));
+ 
+    nScr2Off <<= 8;
+ 
+@@ -167,8 +168,8 @@
+    if ((n & 1) && !CpsDisableRowScroll)
+    {
+       // Find row scroll table:
+-      INT32 nTab = BURN_ENDIAN_SWAP_INT16(*((UINT16 *)(CpsSaveReg[i] + 0x08)));
+-      INT32 nStart = BURN_ENDIAN_SWAP_INT16(*((UINT16 *)(CpsSaveReg[i] + 0x20)));
++      INT32 nTab = BURN_ENDIAN_SWAP_INT16(*((UINT16 *)(MBDrawReg(i) + 0x08)));
++      INT32 nStart = BURN_ENDIAN_SWAP_INT16(*((UINT16 *)(MBDrawReg(i) + 0x20)));
+ 
+       nTab <<= 8;
+       nTab &= 0xFFF800; // Vampire - Row scroll effect in VS screen background
+@@ -274,11 +275,11 @@
+    // Draw Scroll 3
+    UINT8 *Find;
+ 
+-   INT32 nOff = BURN_ENDIAN_SWAP_INT16(*((UINT16 *)(CpsSaveReg[i] + 0x06)));
++   INT32 nOff = BURN_ENDIAN_SWAP_INT16(*((UINT16 *)(MBDrawReg(i) + 0x06)));
+ 
+    // Get scroll coordinates
+-   INT32 nScrX = BURN_ENDIAN_SWAP_INT16(*((UINT16 *)(CpsSaveReg[i] + 0x14))); // Scroll 3 X
+-   INT32 nScrY = BURN_ENDIAN_SWAP_INT16(*((UINT16 *)(CpsSaveReg[i] + 0x16))); // Scroll 3 Y
++   INT32 nScrX = BURN_ENDIAN_SWAP_INT16(*((UINT16 *)(MBDrawReg(i) + 0x14))); // Scroll 3 X
++   INT32 nScrY = BURN_ENDIAN_SWAP_INT16(*((UINT16 *)(MBDrawReg(i) + 0x16))); // Scroll 3 Y
+ 
+    nScrX += 0x40;
+ 
+@@ -311,8 +312,8 @@
+       if (nStarColour == 0x0F)
+          continue;
+ 
+-      nStarXPos = (((i >> 8) << 5) - *((INT16*)(CpsSaveReg[0] + 0x18 + (nLayer << 2))) + (nStarColour & 0x1F) - 64) & 0x01FF;
+-      nStarYPos = ((i & 0xFF) - *((INT16*)(CpsSaveReg[0] + 0x1A + (nLayer << 2))) - 16) & 0xFF;
++      nStarXPos = (((i >> 8) << 5) - *((INT16*)(MBDrawReg(0) + 0x18 + (nLayer << 2))) + (nStarColour & 0x1F) - 64) & 0x01FF;
++      nStarYPos = ((i & 0xFF) - *((INT16*)(MBDrawReg(0) + 0x1A + (nLayer << 2))) - 16) & 0xFF;
+ 
+       if (nStarXPos < 384 && nStarYPos < 224)
+       {
+@@ -332,6 +333,7 @@
+    INT32 nCurrPrio;
+    INT32 nSlice = 0;
+    INT32 nPrevPrio = -1;
++   const INT32 *rasterLines = MBDrawLines();
+ 
+    CpsObjDrawInit();
+ 
+@@ -341,7 +343,7 @@
+       INT32 nLayPri;
+       INT32 nHighPrio;
+ 
+-      LayerCont = BURN_ENDIAN_SWAP_INT16(*((UINT16 *)(CpsSaveReg[nSlice] + nCpsLcReg)));
++      LayerCont = BURN_ENDIAN_SWAP_INT16(*((UINT16 *)(MBDrawReg(nSlice) + nCpsLcReg)));
+ 
+       // Determine which layers are enabled
+       nDrawMask[nSlice] = 1;								// Sprites always on
+@@ -357,7 +359,7 @@
+       Draw[nSlice][0] = (LayerCont >> 6) & 3;				// bottom layer (most covered up)
+ 
+       // Determine layer-sprite priority (layer >= sprites -> layer on top)
+-      nLayPri = (CpsSaveFrg[nSlice][4] << 8) | CpsSaveFrg[nSlice][5];	// Layer priority register at word (400004)
++      nLayPri = (MBDrawFrg(nSlice)[4] << 8) | MBDrawFrg(nSlice)[5];	// Layer priority register at word (400004)
+       Prio[nSlice][3] = (nLayPri >> 12) & 7;
+       Prio[nSlice][2] = (nLayPri >> 8) & 7;
+       Prio[nSlice][1] = (nLayPri >> 4) & 7;
+@@ -384,7 +386,7 @@
+          }
+       }
+       nSlice++;
+-   } while (nSlice < MAX_RASTER && nRasterline[nSlice]);
++   } while (nSlice < MAX_RASTER && rasterLines[nSlice]);
+ 
+    for (nCurrPrio = 0; nCurrPrio < 8; nCurrPrio++)
+    {
+@@ -403,8 +405,8 @@
+                   nPrevPrio = nCurrPrio;
+                }
+ 
+-               nStartline = nRasterline[nSlice];
+-               nEndline = nRasterline[nSlice + 1];
++               nStartline = rasterLines[nSlice];
++               nEndline = rasterLines[nSlice + 1];
+                if (!nEndline)
+                   nEndline = 224;
+ 
+@@ -430,7 +432,7 @@
+             }
+          }
+          nSlice++;
+-      }  while (nSlice < MAX_RASTER && nRasterline[nSlice]);
++      }  while (nSlice < MAX_RASTER && rasterLines[nSlice]);
+    }
+ 
+    // Render highest priority sprites
+@@ -458,13 +460,15 @@
+    Cps2Layers();
+ }
+ 
+-void MBPaintCpsSnapshot(UINT8 *videoRam,UINT32 *colors)
+-{
++void MBPaintCpsSnapshot(UINT8 *videoRam,UINT32 *colors,const MBRasterSnapshot *raster)
++{
++   MBDrawRaster = raster;
+    mbDrawRam = videoRam;
+    MBDrawPalette = colors;
+    CtvReady();
+    CpsClearScreen();
+    Cps2Layers();
++   MBDrawRaster = NULL;
+ }
+ 
+ INT32 CpsDraw(void)
+--- a/src/burn/drv/capcom/cps_obj.c
++++ b/src/burn/drv/capcom/cps_obj.c
+@@ -225,7 +225,7 @@
+       a = decoded ? ps[3] : BURN_ENDIAN_SWAP_INT16(ps[3]);
+ 
+       if (a & 0x80)	// marvel vs capcom ending sprite off-set
+-         x += CpsSaveFrg[0][0x9];
++         x += MBDrawFrg(0)[0x9];
+ 
+       // CPS2 coords are 10 bit signed (-512 to 511)
+       x &= 0x03FF; x ^= 0x200; x -= 0x200;
+--- a/src/burner/libretro/libretro.cpp
++++ b/src/burner/libretro/libretro.cpp
+@@ -1,5 +1,10 @@
+ #include "core-video.h"
+-extern "C" { int mbOutputParallel=0;void MBSoundWait(void); }
++extern "C" {
++   int mbOutputParallel=0, mbNativeCps2Pipeline=0;
++   void MBSoundWait(void);
++   int MBCps2PipelineAvailable(void);
++   void MBCps2DrainPipeline(void);
++}
+ #include <stdio.h>
+ #include <string.h>
+ #include <ctype.h>
+@@ -578,6 +583,7 @@
+ 
+ void retro_reset(void)
+ {
++   MBCps2DrainPipeline();
+    struct GameInp* pgi = GameInp;
+ 
+    for (unsigned i = 0; i < nGameInpCount; i++, pgi++)
+@@ -729,26 +735,49 @@
+     mbAcquireCps2Frame=acquire;
+ }
+ 
++static INT32 pipelineWidth, pipelineHeight;
++
++extern "C" int magicboxCps2EnablePipeline()
++{
++   mbNativeCps2Pipeline=MBCps2PipelineAvailable() && mbAcquireCps2Frame && !display_rotated;
++   return mbNativeCps2Pipeline;
++}
++
++extern "C" void MBCps2PreparePipelinedFrame()
++{
++   BurnDrvGetFullSize(&pipelineWidth,&pipelineHeight);
++   nBurnPitch=pipelineWidth*sizeof(uint16_t);
++   nBurnLayer=0xff;
++   pBurnDraw=mbAcquireCps2Frame(pipelineWidth,pipelineHeight);
++   if(!pBurnDraw) pBurnDraw=(uint8_t*)g_fba_frame;
++}
++
++extern "C" void MBCps2DeliverPipelinedFrame()
++{
++   video_cb(pBurnDraw,pipelineWidth,pipelineHeight,nBurnPitch);
++}
++
+ void retro_run(void)
+ {
+    INT32 width, height;
+    BurnDrvGetFullSize(&width, &height);
+-   pBurnDraw = (uint8_t*)g_fba_frame;
+-   if(mbAcquireCps2Frame && (!display_rotated || hw_rotate_enabled))
+-      if(auto *slot=mbAcquireCps2Frame(width,height))pBurnDraw=slot;
+-   nBurnPitch = width * sizeof(uint16_t);
++   if(!mbNativeCps2Pipeline) {
++      pBurnDraw = (uint8_t*)g_fba_frame;
++      if(mbAcquireCps2Frame && (!display_rotated || hw_rotate_enabled))
++         if(auto *slot=mbAcquireCps2Frame(width,height))pBurnDraw=slot;
++      nBurnPitch = width * sizeof(uint16_t);
++      nBurnLayer = 0xff;
++   }
+    nSkipFrame = 0;
+ 
+    poll_input();
+-
+-   nBurnLayer = 0xff;
+    pBurnSoundOut = g_audio_buf;
+    nBurnSoundRate = AUDIO_SAMPLERATE;
+    //nBurnSoundLen = AUDIO_SEGMENT_LENGTH;
+ 
+    /* Check whether current frame should
+     * be skipped */
+-   if ((frameskip_type > 0) && retro_audio_buff_active)
++   if (!mbNativeCps2Pipeline && frameskip_type > 0 && retro_audio_buff_active)
+    {
+       switch (frameskip_type)
+       {
+@@ -785,7 +814,10 @@
+    HiscoreApply();
+    Cps2Frame();
+ 
+-   if (!display_rotated || hw_rotate_enabled)
++   if (mbNativeCps2Pipeline) {
++      // The previous frame was delivered before the new sprite state was captured.
++   }
++   else if (!display_rotated || hw_rotate_enabled)
+    {
+       if (!nSkipFrame)
+          video_cb(pBurnDraw, width, height, nBurnPitch);
+@@ -812,7 +844,7 @@
+          video_cb(NULL, rotate_buf_width, width, rotate_buf_width * sizeof(uint16_t));
+    }
+ 
+-   if(mbOutputParallel)MBSoundWait();
++   if(mbOutputParallel&&!mbNativeCps2Pipeline)MBSoundWait();
+    if (low_pass_enabled)
+       low_pass_filter_stereo(g_audio_buf, nBurnSoundLen);
+ 
+@@ -860,6 +892,7 @@
+ 
+ bool retro_serialize(void *data, size_t size)
+ {
++   MBCps2DrainPipeline();
+    if (size != state_size)
+       return false;
+ 
+@@ -872,6 +905,7 @@
+ 
+ bool retro_unserialize(const void *data, size_t size)
+ {
++   MBCps2DrainPipeline();
+    if (size != state_size)
+       return false;
+    BurnAcb = burn_read_state_cb;
+@@ -1119,6 +1153,8 @@
+ 
+ void retro_unload_game(void)
+ {
++   MBCps2DrainPipeline();
++   mbNativeCps2Pipeline=0;
+    if (driver_inited)
+    {
+       char output_fs[1024];

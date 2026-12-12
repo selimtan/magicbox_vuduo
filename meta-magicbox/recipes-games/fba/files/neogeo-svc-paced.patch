@@ -1,0 +1,261 @@
+--- a/src/burn/drv/neogeo/neo_run.cpp
++++ b/src/burn/drv/neogeo/neo_run.cpp
+@@ -70,7 +70,10 @@
+ extern "C" bool magicboxNeoFlushBuffer(UINT8 *data, size_t bytes);
+ extern "C" void magicboxNeoUnmapBuffer(UINT8 *data, size_t bytes);
+ 
++extern "C" UINT8 *magicboxNeoStoreSprites(const UINT8 *source, size_t bytes);
+ static size_t mappedAudioBytes[MAX_SLOT][2];
++static size_t mappedSpriteBytes[MAX_SLOT];
++#include "neo-vram-readahead.h"
+ 
+ static UINT8 *allocateAdpcmBuffer(size_t bytes, unsigned slot, unsigned bank, bool largeCartridge)
+ {
+@@ -858,7 +861,27 @@
+       NeoDecodeSprites(NeoSpriteROM[nNeoActiveSlot], nSpriteSize[nNeoActiveSlot]);
+    }
+ 
+-   const bool largeCartridge = nSpriteSize[nNeoActiveSlot] >= 48 * 1024 * 1024;
++   const char *cartridge = BurnDrvGetTextA(DRV_NAME);
++   const bool usePagedSprites = !strcmp(cartridge, "svc") ||
++       !strcmp(cartridge, "kof2002") ||
++       !strcmp(cartridge, "lastbld2") ||
++       !strcmp(cartridge, "mslug3") ||
++       !strcmp(cartridge, "mslug5") ||
++       !strcmp(cartridge, "samsh5sp") ||
++       !strcmp(cartridge, "kof2003") ||
++       !strcmp(cartridge, "samsho5");
++   if (nSpriteSize[nNeoActiveSlot] >= 48 * 1024 * 1024 && usePagedSprites) {
++      const auto slot = nNeoActiveSlot;
++      const size_t bytes = nSpriteSize[slot] < (nNeoTileMask[slot] << 7) ?
++         (nNeoTileMask[slot] + 1) << 7 : nSpriteSize[slot];
++      auto *sprites = magicboxNeoStoreSprites(NeoSpriteROM[slot], bytes);
++      if (sprites) {
++         BurnFree(NeoSpriteROM[slot]);
++         NeoSpriteROM[slot] = sprites;
++         mappedSpriteBytes[slot] = bytes;
++      }
++   }
++   const bool largeCartridge = nSpriteSize[nNeoActiveSlot] >= 48 * 1024 * 1024 && !mappedSpriteBytes[nNeoActiveSlot];
+    if (pInfo->nADPCMANum) {
+       char* pName;
+       struct BurnRomInfo ri;
+@@ -2154,13 +2177,19 @@
+          if (wordValue & 0x8000)
+             NeoGraphicsRAMBank += 0x00010000;
+          break;
+-      case 0x02:
+-         *((UINT16*)(NeoGraphicsRAMBank + NeoGraphicsRAMPointer)) = wordValue;
++      case 0x02: {
++         auto &cell = *reinterpret_cast<UINT16 *>(NeoGraphicsRAMBank + NeoGraphicsRAMPointer);
++         const bool warm = mappedSpriteBytes[nNeoActiveSlot] && NeoGraphicsRAMBank == NeoGraphicsRAM &&
++                           NeoGraphicsRAMPointer < 0x17d * 128 && cell != wordValue;
++         cell = wordValue;
++         if (warm)
++            neoWarmTile(NeoGraphicsRAMPointer);
+          NeoGraphicsRAMPointer += nNeoGraphicsModulo;
+ #if 1 && defined USE_SPEEDHACKS
+          bForcePartialRender |= bForceUpdateOnStatusRead;
+ #endif
+          break;
++      }
+       case 0x04:
+          nNeoGraphicsModulo = ((INT16)wordValue) << 1;
+          break;
+@@ -3694,8 +3723,11 @@
+ 
+ static bool recursing = false;
+ 
++extern "C" void MBSvcWaitSelect(const char *);
++
+ INT32 NeoInit()
+ {
++    MBSvcWaitSelect(BurnDrvGetTextA(DRV_NAME));
+ 	if (recursing) {
+ 		if (LoadRoms()) {
+ 			return 1;
+@@ -3923,10 +3955,18 @@
+ 			NeoExitSprites(nNeoActiveSlot);
+ 			NeoExitText(nNeoActiveSlot);
+ 
++			MBNeo::wait();
+ 			BurnFree(NeoTextROM[nNeoActiveSlot]);						// Text ROM
+ 			nNeoTextROMSize[nNeoActiveSlot] = 0;
+ 
+-			BurnFree(NeoSpriteROM[nNeoActiveSlot]);						// Sprite ROM
++            if (mappedSpriteBytes[nNeoActiveSlot]) {
++               neoWarmFinish();
++               magicboxNeoUnmapBuffer(NeoSpriteROM[nNeoActiveSlot], mappedSpriteBytes[nNeoActiveSlot]);
++               mappedSpriteBytes[nNeoActiveSlot] = 0;
++               NeoSpriteROM[nNeoActiveSlot] = nullptr;
++            } else {
++               BurnFree(NeoSpriteROM[nNeoActiveSlot]);
++            }
+ 			BurnFree(Neo68KROM[nNeoActiveSlot]);						// 68K ROM
+ 			BurnFree(NeoVector[nNeoActiveSlot]);						// 68K vectors
+ 			BurnFree(NeoZ80ROM[nNeoActiveSlot]);						// Z80 ROM
+@@ -4050,6 +4090,8 @@
+ 
+ INT32 NeoFrame(void)
+ {
++    if (mappedSpriteBytes[nNeoActiveSlot])
++        neoWarmBegin();
+ 	if (NeoReset)
+    { // Reset machine
+ 		if (nNeoSystemType & NEO_SYS_CART)
+--- /dev/null
++++ b/src/burn/drv/neogeo/neo-vram-readahead.h
+@@ -0,0 +1,55 @@
++/* New sprite tile references reveal which file-backed ROM pages will be
++ * needed before the renderer reaches them. Limit speculative I/O per frame. */
++#include <sys/mman.h>
++#include <unistd.h>
++
++static constexpr unsigned neoWarmPageBytes = 4096;
++static constexpr unsigned neoWarmPageCount = 64 * 1024 * 1024 / neoWarmPageBytes;
++static uint16_t neoWarmSeen[neoWarmPageCount];
++static uint16_t neoWarmFrame;
++static unsigned neoWarmBudget, neoWarmRequests, neoWarmSuccess;
++static bool neoWarmEnabled;
++
++static void neoWarmBegin()
++{
++    if (!neoWarmFrame) {
++        neoWarmEnabled = sysconf(_SC_PAGESIZE) == neoWarmPageBytes;
++        fprintf(stderr,"NEOGEO_VRAM_READAHEAD page=%u enabled=%d\n",
++                neoWarmPageBytes,neoWarmEnabled);
++    }
++    if (++neoWarmFrame == 0) {
++        memset(neoWarmSeen,0,sizeof(neoWarmSeen));
++        neoWarmFrame = 1;
++    }
++    neoWarmBudget = neoWarmEnabled ? 24 : 0;
++}
++
++static void neoWarmTile(unsigned vramOffset)
++{
++    if (!neoWarmBudget)
++        return;
++    const unsigned slot = nNeoActiveSlot;
++    const auto *descriptor = reinterpret_cast<const UINT16 *>(NeoGraphicsRAM + (vramOffset & ~3u));
++    const unsigned index = (descriptor[0] + ((descriptor[1] & 0xf0) << 12)) & nNeoTileMask[slot];
++    const unsigned page = (index * 128u) / neoWarmPageBytes;
++    if (page >= neoWarmPageCount || (page + 1) * neoWarmPageBytes > mappedSpriteBytes[slot])
++        return;
++    const unsigned last = neoWarmSeen[page];
++    if (last && neoWarmFrame - last < 48)
++        return;
++    neoWarmSeen[page] = neoWarmFrame;
++    --neoWarmBudget;
++    ++neoWarmRequests;
++    neoWarmSuccess += madvise(NeoSpriteROM[slot] + page * neoWarmPageBytes,
++                             neoWarmPageBytes,MADV_WILLNEED) == 0;
++}
++
++static void neoWarmFinish()
++{
++    fprintf(stderr,"NEOGEO_VRAM_READAHEAD_RESULT requests=%u successful=%u\n",
++            neoWarmRequests,neoWarmSuccess);
++    memset(neoWarmSeen,0,sizeof(neoWarmSeen));
++    neoWarmFrame = 0;
++    neoWarmRequests = neoWarmSuccess = neoWarmBudget = 0;
++    neoWarmEnabled = false;
++}
+--- a/src/cpu/c68k/c68k.c
++++ b/src/cpu/c68k/c68k.c
+@@ -39,6 +39,7 @@
+ ******************************************************************************/
+ 
+ #include "c68kmacro.h"
++#include "neo-svc-c68k-wait.h"
+ 
+ 
+ /******************************************************************************
+--- a/src/cpu/c68k/c68k_op.c
++++ b/src/cpu/c68k/c68k_op.c
+@@ -1620,7 +1620,7 @@
+ 
+ OP(bhi_8)              { Bcc_8(HI)                             }	// 6201
+ OP(bls_8)              { Bcc_8(LS)                             }	// 6301
+-OP(bcc_8)              { Bcc_8(CC)                             }	// 6401
++OP(bcc_8)              { Bcc_8_SVC(CC)                             }	// 6401
+ OP(bcs_8)              { Bcc_8(CS)                             }	// 6501
+ OP(bne_8)              { Bcc_8(NE)                             }	// 6601
+ OP(beq_8)              { Bcc_8(EQ)                             }	// 6701
+--- a/src/cpu/c68k/c68kmacro.h
++++ b/src/cpu/c68k/c68kmacro.h
+@@ -1445,6 +1445,17 @@
+ 	if (COND_##cond())														\
+ 	{																		\
+ 		PC += MAKE_INT_8(Opcode);											\
++		RET(10)																\
++	}																		\
++	RET(8)																	\
++}
++
++#define Bcc_8_SVC(cond)															\
++{																			\
++	if (COND_##cond())														\
++	{																		\
++		PC += MAKE_INT_8(Opcode);											\
++        if (Opcode == 0x64fa && mbSvcWaitEnabled) mbSvcWait(CPU, PC);     \
+ 		RET(10)																\
+ 	}																		\
+ 	RET(8)																	\
+--- /dev/null
++++ b/src/cpu/c68k/neo-svc-c68k-wait.h
+@@ -0,0 +1,54 @@
++/* SVC compares a stable work-RAM byte against D0 until the next IRQ.
++ * Charge both 68000 instructions for every continuing iteration. */
++#include <stdint.h>
++
++static int mbSvcWaitEnabled;
++unsigned long long MBSvcWaitCycles;
++unsigned long long MBSvcWaitIterations;
++
++void MBSvcWaitSelect(const char *name)
++{
++    mbSvcWaitEnabled = name && strcmp(name,"svc") == 0;
++    MBSvcWaitCycles = MBSvcWaitIterations = 0;
++}
++
++static unsigned mbSvcWord(const unsigned char *bytes)
++{
++    return bytes[0] | ((unsigned)bytes[1] << 8);
++}
++
++static __attribute__((noinline)) void mbSvcWait(c68k_struc *cpu,unsigned pc)
++{
++    const unsigned start = 0x009e50;
++    const unsigned cycles = 22;
++    if (((pc - cpu->BasePC) & 0xffffff) != start ||
++        cpu->ICount < (int)(10 + cycles) || cpu->IRQLine || cpu->HaltState ||
++        !cpu->FastFetchMap || !cpu->FastReadMap || !cpu->FastWriteMap)
++        return;
++    const unsigned char *fetch = cpu->FastFetchMap[start >> 10];
++    if ((uintptr_t)fetch < 4096 || (uintptr_t)cpu->FastWriteMap[start >> 10] >= 4096 ||
++        (uintptr_t)(fetch + (start & 1023)) != pc)
++        return;
++    const unsigned char *code = (const unsigned char *)(uintptr_t)pc;
++    if (mbSvcWord(code) != 0xb02d || mbSvcWord(code + 2) != 0x2b87 ||
++        mbSvcWord(code + 4) != 0x64fa)
++        return;
++
++    const unsigned address = (cpu->A[5] + 0x2b87) & 0xffffff;
++    if (address < 0x100000 || address >= 0x110000)
++        return;
++    const unsigned char *ram = cpu->FastReadMap[address >> 10];
++    if ((uintptr_t)ram < 4096 || ram != cpu->FastWriteMap[address >> 10])
++        return;
++    const unsigned src = ram[(address ^ 1) & 1023], dst = cpu->D[0] & 255;
++    const unsigned res = dst - src;
++    if (dst < src || cpu->flag_C != CFLAG_8(res) || cpu->flag_N != CFLAG_8(res) ||
++        cpu->flag_Z != ZFLAG_8(res) || cpu->flag_V != VFLAG_SUB_8(src,dst,res))
++        return;
++
++    const unsigned complete = (cpu->ICount - 10) / cycles;
++    const unsigned cost = complete * cycles;
++    cpu->ICount -= cost;
++    MBSvcWaitCycles += cost;
++    MBSvcWaitIterations += complete;
++}

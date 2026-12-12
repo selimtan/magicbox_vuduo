@@ -1,0 +1,506 @@
+--- a/source/gfx.c
++++ b/source/gfx.c
+@@ -1,3 +1,4 @@
++#include <stddef.h>
+ #include "../copyright"
+ 
+ #include "snes9x.h"
+@@ -1174,6 +1175,8 @@
+    }
+ }
+ 
++unsigned mbMainMode2Grouped;
++
+ static void DrawBackgroundOffset(uint32_t BGMode, uint32_t bg, uint8_t Z1, uint8_t Z2)
+ {
+    uint32_t Tile;
+@@ -1253,6 +1256,88 @@
+    {
+       OffsetMask = 0x1ff;
+       OffsetShift = 3;
++   }
++
++   if (BGMode == 2 && !IPPU.HalfWidthPixels && !IPPU.DoubleHeightPixels && GFX.PixSize == 1 &&
++       PPU.BG[2].SCBase + (1024U << (!!(PPU.BG[2].SCSize & 1) +
++                                    !!(PPU.BG[2].SCSize & 2))) <= 0x8000)
++   {
++      Y = GFX.StartY;
++      while (Y <= GFX.EndY)
++      {
++         const unsigned bgH = LineData[Y].BG[bg].HOffset;
++         const unsigned bgV = LineData[Y].BG[bg].VOffset;
++         const unsigned tableH = LineData[Y].BG[2].HOffset;
++         const unsigned tableV = LineData[Y].BG[2].VOffset;
++         unsigned last = Y + 1;
++         while (last <= GFX.EndY && LineData[last].BG[bg].HOffset == bgH &&
++                LineData[last].BG[bg].VOffset == bgV && LineData[last].BG[2].HOffset == tableH &&
++                LineData[last].BG[2].VOffset == tableV)
++            ++last;
++         mbMainMode2Grouped += last - Y - 1;
++
++         const unsigned tableRow = ((tableV - 1) >> 3) & 63;
++         const unsigned rowBase = (tableRow & 31) * 32;
++         const uint16_t *const tableLeft = (tableRow & 32 ? BPS2 : BPS0) + rowBase;
++         const uint16_t *const tableRight = (tableRow & 32 ? BPS3 : BPS1) + rowBase;
++         const ptrdiff_t rowStep = (tableRow & 31) != 31 ? 32 :
++            (tableRow & 32 ? BPS0 - BPS2 : BPS2 - BPS0) - 31 * 32;
++         const unsigned clips = GFX.pCurrentClip->Count[bg];
++         for (unsigned clip = 0; clip < (clips ? clips : 1); ++clip)
++         {
++            const unsigned left = clips ? GFX.pCurrentClip->Left[clip][bg] : 0;
++            const unsigned right = clips ? GFX.pCurrentClip->Right[clip][bg] : 256;
++            unsigned x = left;
++            unsigned maxWidth = 8 - (left & 7);
++            while (x < right)
++            {
++               unsigned horizontal = bgH, vertical = bgV;
++               if (x)
++               {
++                  const unsigned col = ((tableH + x - 1) & OffsetMask) >> 3;
++                  const uint16_t *const cell = (col > 31 ? tableRight : tableLeft) + (col & 31);
++                  const unsigned h = READ_2BYTES(cell), v = READ_2BYTES(cell + rowStep);
++                  if (h & OffsetEnableMask) horizontal = (h & ~7U) | (bgH & 7);
++                  if (v & OffsetEnableMask) vertical = v + 1;
++               }
++               const unsigned screenX = (horizontal + x) & OffsetMask;
++               const unsigned start = screenX & 7;
++               const unsigned width = MIN(MIN(8 - start, maxWidth), right - x);
++               const unsigned tileX = screenX >> OffsetShift;
++               unsigned row = Y;
++               while (row != last)
++               {
++                  const unsigned screenY = vertical + row;
++                  const unsigned tileY = screenY >> OffsetShift;
++                  const uint16_t *map;
++                  if (tileY & 32)
++                     map = tileX & 32 ? SC3 : SC2;
++                  else
++                     map = tileX & 32 ? SC1 : SC0;
++                  unsigned tile = READ_2BYTES(map + ((tileY & 31) << 5) + (tileX & 31));
++                  GFX.Z1 = GFX.Z2 = depths[(tile >> 13) & 1];
++                  if (BG.TileSize == 16)
++                  {
++                     const unsigned quadrantX = ((screenX >> 3) & 1) ^ !!(tile & H_FLIP);
++                     const unsigned quadrantY = ((screenY >> 3) & 1) ^ !!(tile & V_FLIP);
++                     tile += quadrantX + quadrantY * 16;
++                  }
++                  const unsigned align = screenY & 7;
++                  const unsigned lines = MIN(8 - align, last - row);
++                  const unsigned at = row * GFX.PPL + x - start;
++                  if (width == 8)
++                     (*DrawTilePtr)(tile, at, align << 3, lines);
++                  else
++                     (*DrawClippedTilePtr)(tile, at, start, width, align << 3, lines);
++                  row += lines;
++               }
++               x += width;
++               maxWidth = 8;
++            }
++         }
++         Y = last;
++      }
++      return;
+    }
+ 
+    for (Y = GFX.StartY; Y <= GFX.EndY; Y++)
+@@ -2106,7 +2191,81 @@
+        AA = l->MatrixA * xx; \
+        CC = l->MatrixC * xx; \
+ \
+-       if (!PPU.Mode7Repeat) \
++       const int32_t y = (CC + DD) >> 8; \
++       const int32_t xFirst = (AA + BB) >> 8; \
++       const int32_t xLast = (AA + BB + (int32_t)(Right - Left - 1) * aa) >> 8; \
++       const bool inBounds = ((unsigned)(y | xFirst | xLast) < 1024); \
++       if (!cc && (!PPU.Mode7Repeat || inBounds)) \
++       { \
++          const unsigned Y = ((CC + DD) >> 8) & 0x3ff; \
++          const uint8_t *map = Memory.VRAM + ((Y & ~7u) << 5); \
++          const uint8_t *row = VRAM1 + ((Y & 7) << 4); \
++          const uint8_t *tile = row; \
++          unsigned cached = 128; \
++          for (int32_t x = startx; x != endx; x += dir, AA += aa, ++p, ++d) \
++          { \
++             const unsigned X = ((AA + BB) >> 8) & 0x3ff; \
++             const unsigned next = X >> 3; \
++             if (next != cached) \
++             { \
++                cached = next; \
++                tile = row + ((unsigned)map[next << 1] << 7); \
++             } \
++             const unsigned b = tile[(X & 7) << 1]; \
++             GFX.Z1 = Mode7Depths[(b & GFX.Mode7PriorityMask) >> 7]; \
++             if (GFX.Z1 > *d && (b & GFX.Mode7Mask)) \
++             { \
++                *p = (FUNC); \
++                *d = GFX.Z1; \
++             } \
++          } \
++       } \
++       else if (!cc && PPU.Mode7Repeat == 3 && \
++                ((unsigned)y >= 1024 || (xFirst < 0 && xLast < 0) || \
++                 (xFirst >= 1024 && xLast >= 1024))) \
++       { \
++          const uint8_t *tile = VRAM1 + (((yy + CentreY) & 7) << 4); \
++          for (int32_t x = startx; x != endx; x += dir, ++p, ++d) \
++          { \
++             const unsigned b = tile[((x + HOffset) & 7) << 1]; \
++             GFX.Z1 = Mode7Depths[(b & GFX.Mode7PriorityMask) >> 7]; \
++             if (GFX.Z1 > *d && (b & GFX.Mode7Mask)) \
++             { \
++                *p = (FUNC); \
++                *d = GFX.Z1; \
++             } \
++          } \
++       } \
++       else if (!cc && PPU.Mode7Repeat != 3) \
++       { \
++          if ((unsigned)y < 1024) \
++          { \
++             const uint8_t *map = Memory.VRAM + ((y & ~7) << 5); \
++             const uint8_t *row = VRAM1 + ((y & 7) << 4); \
++             const uint8_t *tile = row; \
++             unsigned cached = 128; \
++             for (int32_t x = startx; x != endx; x += dir, AA += aa, ++p, ++d) \
++             { \
++                const unsigned X = (AA + BB) >> 8; \
++                if (X >= 1024) \
++                   continue; \
++                const unsigned next = X >> 3; \
++                if (next != cached) \
++                { \
++                   cached = next; \
++                   tile = row + ((unsigned)map[next << 1] << 7); \
++                } \
++                const unsigned b = tile[(X & 7) << 1]; \
++                GFX.Z1 = Mode7Depths[(b & GFX.Mode7PriorityMask) >> 7]; \
++                if (GFX.Z1 > *d && (b & GFX.Mode7Mask)) \
++                { \
++                   *p = (FUNC); \
++                   *d = GFX.Z1; \
++                } \
++             } \
++          } \
++       } \
++       else if (!PPU.Mode7Repeat) \
+        { \
+       int32_t x; \
+       for (x = startx; x != endx; x += dir, AA += aa, CC += cc, p++, d++) \
+@@ -2789,6 +2948,8 @@
+ }
+ 
+ bool mbQueueRaster(void);
++extern uint32_t mbRasterFrameTicket;
++void mbWaitRasterTicket(uint32_t ticket);
+ void mbWaitRaster(void);
+ 
+ static void draw_raster_lines(void)
+@@ -3336,7 +3497,11 @@
+    /* XXX: Check ForceBlank? Or anything else? */
+    PPU.RangeTimeOver |= GFX.OBJLines[GFX.EndY].RTOFlags;
+ 
+-   if (!mbRasterFinalBand || !mbRasterDeferredFrame || !mbQueueRaster())
++   if (!mbRasterDeferredFrame || !mbQueueRaster())
++   {
++      if (mbRasterDeferredFrame && mbRasterFrameTicket)
++         mbWaitRasterTicket(mbRasterFrameTicket);
+       draw_raster_lines();
++   }
+    IPPU.PreviousLine = IPPU.CurrentLine;
+ }
+--- a/source/magicbox-raster-worker.c
++++ b/source/magicbox-raster-worker.c
+@@ -1,3 +1,4 @@
++#include <stddef.h>
+ #include "../copyright"
+ 
+ #include "snes9x.h"
+@@ -15,7 +16,7 @@
+ 
+ static SBG raster_bg;
+ static CMemory raster_memory;
+-static SLineMatrixData raster_matrices[240];
++extern SLineMatrixData LineMatrixData[240];
+ static uint8_t raster_mode7_depths[2];
+ static uint16_t raster_direct_colours[8][256];
+ static NormalTileRenderer raster_tile, raster_hires;
+@@ -29,6 +30,7 @@
+    InternalPPU ippu;
+    SSettings settings;
+    SLineData lines[240];
++   SLineMatrixData matrices[240];
+    uint8_t registers[0x2140];
+    uint8_t vram[0x10000] __attribute__((aligned(4)));
+    uint32_t changed, ticket;
+@@ -40,7 +42,7 @@
+ #define IPPU raster_active->ippu
+ #define Memory raster_memory
+ #define LineData raster_active->lines
+-#define LineMatrixData raster_matrices
++#define LineMatrixData raster_active->matrices
+ #define DirectColourMaps raster_direct_colours
+ #define Mode7Depths raster_mode7_depths
+ #define DrawTilePtr raster_tile
+@@ -99,7 +101,6 @@
+ 
+ extern SBG raster_bg;
+ 
+-extern SLineMatrixData LineMatrixData [240];
+ 
+ extern uint8_t  Mode7Depths [2];
+ 
+@@ -1937,6 +1938,8 @@
+    }
+ }
+ 
++unsigned mbWorkerMode2Grouped;
++
+ static void DrawBackgroundOffset(uint32_t BGMode, uint32_t bg, uint8_t Z1, uint8_t Z2)
+ {
+    uint32_t Tile;
+@@ -2016,6 +2019,88 @@
+    {
+       OffsetMask = 0x1ff;
+       OffsetShift = 3;
++   }
++
++   if (BGMode == 2 && !IPPU.HalfWidthPixels && !IPPU.DoubleHeightPixels && GFX.PixSize == 1 &&
++       PPU.BG[2].SCBase + (1024U << (!!(PPU.BG[2].SCSize & 1) +
++                                    !!(PPU.BG[2].SCSize & 2))) <= 0x8000)
++   {
++      Y = GFX.StartY;
++      while (Y <= GFX.EndY)
++      {
++         const unsigned bgH = LineData[Y].BG[bg].HOffset;
++         const unsigned bgV = LineData[Y].BG[bg].VOffset;
++         const unsigned tableH = LineData[Y].BG[2].HOffset;
++         const unsigned tableV = LineData[Y].BG[2].VOffset;
++         unsigned last = Y + 1;
++         while (last <= GFX.EndY && LineData[last].BG[bg].HOffset == bgH &&
++                LineData[last].BG[bg].VOffset == bgV && LineData[last].BG[2].HOffset == tableH &&
++                LineData[last].BG[2].VOffset == tableV)
++            ++last;
++         mbWorkerMode2Grouped += last - Y - 1;
++
++         const unsigned tableRow = ((tableV - 1) >> 3) & 63;
++         const unsigned rowBase = (tableRow & 31) * 32;
++         const uint16_t *const tableLeft = (tableRow & 32 ? BPS2 : BPS0) + rowBase;
++         const uint16_t *const tableRight = (tableRow & 32 ? BPS3 : BPS1) + rowBase;
++         const ptrdiff_t rowStep = (tableRow & 31) != 31 ? 32 :
++            (tableRow & 32 ? BPS0 - BPS2 : BPS2 - BPS0) - 31 * 32;
++         const unsigned clips = GFX.pCurrentClip->Count[bg];
++         for (unsigned clip = 0; clip < (clips ? clips : 1); ++clip)
++         {
++            const unsigned left = clips ? GFX.pCurrentClip->Left[clip][bg] : 0;
++            const unsigned right = clips ? GFX.pCurrentClip->Right[clip][bg] : 256;
++            unsigned x = left;
++            unsigned maxWidth = 8 - (left & 7);
++            while (x < right)
++            {
++               unsigned horizontal = bgH, vertical = bgV;
++               if (x)
++               {
++                  const unsigned col = ((tableH + x - 1) & OffsetMask) >> 3;
++                  const uint16_t *const cell = (col > 31 ? tableRight : tableLeft) + (col & 31);
++                  const unsigned h = READ_2BYTES(cell), v = READ_2BYTES(cell + rowStep);
++                  if (h & OffsetEnableMask) horizontal = (h & ~7U) | (bgH & 7);
++                  if (v & OffsetEnableMask) vertical = v + 1;
++               }
++               const unsigned screenX = (horizontal + x) & OffsetMask;
++               const unsigned start = screenX & 7;
++               const unsigned width = MIN(MIN(8 - start, maxWidth), right - x);
++               const unsigned tileX = screenX >> OffsetShift;
++               unsigned row = Y;
++               while (row != last)
++               {
++                  const unsigned screenY = vertical + row;
++                  const unsigned tileY = screenY >> OffsetShift;
++                  const uint16_t *map;
++                  if (tileY & 32)
++                     map = tileX & 32 ? SC3 : SC2;
++                  else
++                     map = tileX & 32 ? SC1 : SC0;
++                  unsigned tile = READ_2BYTES(map + ((tileY & 31) << 5) + (tileX & 31));
++                  GFX.Z1 = GFX.Z2 = depths[(tile >> 13) & 1];
++                  if (raster_bg.TileSize == 16)
++                  {
++                     const unsigned quadrantX = ((screenX >> 3) & 1) ^ !!(tile & H_FLIP);
++                     const unsigned quadrantY = ((screenY >> 3) & 1) ^ !!(tile & V_FLIP);
++                     tile += quadrantX + quadrantY * 16;
++                  }
++                  const unsigned align = screenY & 7;
++                  const unsigned lines = MIN(8 - align, last - row);
++                  const unsigned at = row * GFX.PPL + x - start;
++                  if (width == 8)
++                     (*DrawTilePtr)(tile, at, align << 3, lines);
++                  else
++                     (*DrawClippedTilePtr)(tile, at, start, width, align << 3, lines);
++                  row += lines;
++               }
++               x += width;
++               maxWidth = 8;
++            }
++         }
++         Y = last;
++      }
++      return;
+    }
+ 
+    for (Y = GFX.StartY; Y <= GFX.EndY; Y++)
+@@ -2869,7 +2954,81 @@
+        AA = l->MatrixA * xx; \
+        CC = l->MatrixC * xx; \
+ \
+-       if (!PPU.Mode7Repeat) \
++       const int32_t y = (CC + DD) >> 8; \
++       const int32_t xFirst = (AA + BB) >> 8; \
++       const int32_t xLast = (AA + BB + (int32_t)(Right - Left - 1) * aa) >> 8; \
++       const bool inBounds = ((unsigned)(y | xFirst | xLast) < 1024); \
++       if (!cc && (!PPU.Mode7Repeat || inBounds)) \
++       { \
++          const unsigned Y = ((CC + DD) >> 8) & 0x3ff; \
++          const uint8_t *map = Memory.VRAM + ((Y & ~7u) << 5); \
++          const uint8_t *row = VRAM1 + ((Y & 7) << 4); \
++          const uint8_t *tile = row; \
++          unsigned cached = 128; \
++          for (int32_t x = startx; x != endx; x += dir, AA += aa, ++p, ++d) \
++          { \
++             const unsigned X = ((AA + BB) >> 8) & 0x3ff; \
++             const unsigned next = X >> 3; \
++             if (next != cached) \
++             { \
++                cached = next; \
++                tile = row + ((unsigned)map[next << 1] << 7); \
++             } \
++             const unsigned b = tile[(X & 7) << 1]; \
++             GFX.Z1 = Mode7Depths[(b & GFX.Mode7PriorityMask) >> 7]; \
++             if (GFX.Z1 > *d && (b & GFX.Mode7Mask)) \
++             { \
++                *p = (FUNC); \
++                *d = GFX.Z1; \
++             } \
++          } \
++       } \
++       else if (!cc && PPU.Mode7Repeat == 3 && \
++                ((unsigned)y >= 1024 || (xFirst < 0 && xLast < 0) || \
++                 (xFirst >= 1024 && xLast >= 1024))) \
++       { \
++          const uint8_t *tile = VRAM1 + (((yy + CentreY) & 7) << 4); \
++          for (int32_t x = startx; x != endx; x += dir, ++p, ++d) \
++          { \
++             const unsigned b = tile[((x + HOffset) & 7) << 1]; \
++             GFX.Z1 = Mode7Depths[(b & GFX.Mode7PriorityMask) >> 7]; \
++             if (GFX.Z1 > *d && (b & GFX.Mode7Mask)) \
++             { \
++                *p = (FUNC); \
++                *d = GFX.Z1; \
++             } \
++          } \
++       } \
++       else if (!cc && PPU.Mode7Repeat != 3) \
++       { \
++          if ((unsigned)y < 1024) \
++          { \
++             const uint8_t *map = Memory.VRAM + ((y & ~7) << 5); \
++             const uint8_t *row = VRAM1 + ((y & 7) << 4); \
++             const uint8_t *tile = row; \
++             unsigned cached = 128; \
++             for (int32_t x = startx; x != endx; x += dir, AA += aa, ++p, ++d) \
++             { \
++                const unsigned X = (AA + BB) >> 8; \
++                if (X >= 1024) \
++                   continue; \
++                const unsigned next = X >> 3; \
++                if (next != cached) \
++                { \
++                   cached = next; \
++                   tile = row + ((unsigned)map[next << 1] << 7); \
++                } \
++                const unsigned b = tile[(X & 7) << 1]; \
++                GFX.Z1 = Mode7Depths[(b & GFX.Mode7PriorityMask) >> 7]; \
++                if (GFX.Z1 > *d && (b & GFX.Mode7Mask)) \
++                { \
++                   *p = (FUNC); \
++                   *d = GFX.Z1; \
++                } \
++             } \
++          } \
++       } \
++       else if (!PPU.Mode7Repeat) \
+        { \
+       int32_t x; \
+       for (x = startx; x != endx; x += dir, AA += aa, CC += cc, p++, d++) \
+@@ -4173,7 +4332,7 @@
+    const SGFX *gfx = &snapshot->gfx;
+    const SPPU *ppu = &snapshot->ppu;
+    const InternalPPU *ippu = &snapshot->ippu;
+-   if (gfx->StartY || gfx->EndY != SNES_HEIGHT - 1 || ppu->ScreenHeight != SNES_HEIGHT ||
++   if (ppu->BGMode == 7 || gfx->StartY || gfx->EndY != SNES_HEIGHT - 1 || ppu->ScreenHeight != SNES_HEIGHT ||
+        ippu->RenderedScreenHeight != SNES_HEIGHT || gfx->Pseudo ||
+        gfx->Pitch != gfx->RealPitch || gfx->Pitch2 != gfx->RealPitch ||
+        gfx->PPL != gfx->RealPitch / 2 || gfx->ZPitch != gfx->RealPitch / 2 ||
+@@ -4341,6 +4500,8 @@
+    snapshot->ippu = IPPU;
+    snapshot->settings = Settings;
+    memcpy(snapshot->lines, LineData, sizeof(snapshot->lines));
++   if (PPU.BGMode == 7)
++      memcpy(snapshot->matrices, LineMatrixData, sizeof(snapshot->matrices));
+    memcpy(snapshot->registers + 0x212c, Memory.FillRAM + 0x212c, 8);
+    gfx->SubScreen = raster_subscreen + 32;
+    gfx->ZBuffer = raster_depth[0] + 32;
+@@ -4360,10 +4521,12 @@
+    }
+ }
+ 
++static unsigned raster_local_frames;
++
+ bool mbQueueRaster(void)
+ {
+    unsigned selected;
+-   if (raster_failed || PPU.BGMode > 4 || IPPU.Interlace || IPPU.DoubleHeightPixels ||
++   if (raster_failed || (PPU.BGMode > 4 && PPU.BGMode != 7) || IPPU.Interlace || IPPU.DoubleHeightPixels ||
+        IPPU.DoubleWidthPixels || IPPU.HalfWidthPixels || IPPU.RenderedScreenWidth != 256 ||
+        GFX.StartY >= GFX.EndY || GFX.EndY > 232 || GFX.EndY - GFX.StartY < 7 || PPU.ForcedBlanking)
+       return false;
+@@ -4376,6 +4539,14 @@
+       return false;
+ 
+    pthread_mutex_lock(&raster_lock);
++   if (raster_queued == RasterSlots && !mbRasterFrameTicket && !GFX.StartY && PPU.BGMode == 2)
++   {
++      /* The queued jobs own older frames. The frontend still presents their
++       * fenced buffers in order, and this frame uses the main core's buffers. */
++      ++raster_local_frames;
++      pthread_mutex_unlock(&raster_lock);
++      return false;
++   }
+    if (raster_queued == RasterSlots)
+       ++raster_waiting;
+    while (raster_queued == RasterSlots)
+@@ -4415,6 +4586,8 @@
+    fprintf(stderr, "SNES_RASTER_WORKER jobs=%u waited=%u changed_pages=%u\n",
+            raster_jobs, raster_waiting, raster_changed_pages);
+    fprintf(stderr, "SNES_RASTER_AFFINITY cpu=0 result=%d\n", raster_affinity);
++   fprintf(stderr, "SNES_MODE2_LOCAL_FRAMES %u\n", raster_local_frames);
++   raster_local_frames = 0;
+ #ifdef MB_RASTER_REUSE_FRAME
+    fprintf(stderr, "SNES_RASTER_FRAME_CACHE reused=%u\n", raster_frame.reused);
+    raster_frame.have_inputs = raster_frame.have_pixels = false;
+--- a/libretro.c
++++ b/libretro.c
+@@ -473,11 +473,15 @@
+ extern unsigned mbDraculaDispatches;
+ extern unsigned mbArcadePollDispatches;
+ 
++extern unsigned mbMainMode2Grouped, mbWorkerMode2Grouped;
++
+ void retro_deinit(void)
+ {
+    fprintf(stderr, "SNES_DRACULA_DISPATCHES %u\n", mbDraculaDispatches);
+    fprintf(stderr, "SNES_ARCADE_POLL_DISPATCHES %u\n", mbArcadePollDispatches);
+    mbFinishRaster();
++   fprintf(stderr, "SNES_MODE2_VERTICAL_GROUPS %u %u\n",
++           mbMainMode2Grouped, mbWorkerMode2Grouped);
+    mbReportFixedPalette();
+    if (Settings.SPC7110)
+       Del7110Gfx();

@@ -29,6 +29,10 @@ class eMagicBoxPanel : public eMagicBoxFrame
 	{
 		return m_rows;
 	}
+	std::string selectedLabel() const
+	{
+		return m_index >= 0 && static_cast<size_t>(m_index) < m_rows.size() ? m_rows[m_index].label : "";
+	}
 	void setMessage(const std::string &message);
 	bool key(int code, int flags);
 	std::function<void(int)> selected;

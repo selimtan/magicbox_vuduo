@@ -1,0 +1,296 @@
+Subject: [PATCH] Use the prepared A500 path for Batman Returns
+
+--- a/frontend.cpp
++++ b/frontend.cpp
+@@ -5,7 +5,7 @@
+ #include "gameprotocol.h"
+ #include "gamepad.h"
+ #include "core-video.h"
+-#if defined(MAGICBOX_SNES) && !defined(MB_ASYNC_RGB565_TRANSFER)
++#if (defined(MAGICBOX_SNES) || defined(MAGICBOX_STATIC_AMIGA)) && !defined(MB_ASYNC_RGB565_TRANSFER)
+ #define MB_ASYNC_RGB565_TRANSFER
+ #endif
+ #include "magicbox_async_display.h"
+@@ -315,6 +315,12 @@
+         throw std::runtime_error("Native frame queue stopped");
+     shared->videoFrames.fetch_add(1);
+ }
++#ifdef MAGICBOX_STATIC_AMIGA
++extern "C" void magicbox_amiga_destination(void *pixels);
++static std::vector<uint16_t> amigaVideoStorage;
++static bool amigaReportedDirectFrames;
++#endif
++
+ void video(const void *data,unsigned width,unsigned height,size_t pitch) {
+     if(!running)return;
+ #ifdef MAGICBOX_OPENBOR
+@@ -343,7 +349,24 @@
+ #endif
+     if(!data||!width||!height||width>Width||height>Height)
+         throw std::runtime_error("Invalid or missing frame with frame skipping disabled");
+-    if(!directDisplay->frame(data,width,height,pitch,pixelFormat,nullptr,shared->frames.load()+1))
++#ifdef MAGICBOX_STATIC_AMIGA
++    const auto first = reinterpret_cast<uintptr_t>(amigaVideoStorage.data());
++    const auto current = reinterpret_cast<uintptr_t>(data);
++    const auto capacity = amigaVideoStorage.size() * sizeof(uint16_t);
++    const auto frameBytes = width * height * sizeof(uint16_t);
++    if (pixelFormat == RETRO_PIXEL_FORMAT_RGB565 && pitch == width * sizeof(uint16_t) &&
++        current >= first && frameBytes <= capacity && current - first <= capacity - frameBytes &&
++        (current - first) % sizeof(uint16_t) == 0) {
++        if (!directDisplay->takeRGB565(amigaVideoStorage,width,height,shared->frames.load()+1,
++                                        (current - first) / sizeof(uint16_t)))
++            throw std::runtime_error("Native frame queue stopped");
++        if (!amigaReportedDirectFrames) {
++            fprintf(stderr,"AMIGA_DIRECT_RGB565_QUEUE\n");
++            amigaReportedDirectFrames = true;
++        }
++    } else
++#endif
++    if (!directDisplay->frame(data,width,height,pitch,pixelFormat,nullptr,shared->frames.load()+1))
+         throw std::runtime_error("Native frame queue stopped");
+     shared->videoFrames.fetch_add(1);
+ #ifdef MAGICBOX_OPENBOR
+@@ -598,6 +621,44 @@
+     if (!value) throw std::runtime_error(std::string("Eksik çekirdek işlevi: ") + name);
+     return value;
+ }
++#ifdef MAGICBOX_AMIGA_WHDLOAD
++void launchPreparedBatman(const std::map<std::string, std::string> &arguments) {
++    const auto &archive = arguments.at("--rom");
++    if (std::filesystem::path(archive).filename() != "BatmanReturns_v1.0.lha") return;
++
++    const std::string diskFolder = "/media/hdd/games/.amiga-batman-48/";
++    const std::string runner = diskFolder + "magicbox-game-amiga";
++    const std::string bootDisk = diskFolder + "BatmanReturns1.adf";
++    const std::string dataDisk = diskFolder + "BatmanReturns2.adf";
++    const auto archiveId = MagicBoxStart::fileHash(archive);
++    if (access(runner.c_str(), X_OK) ||
++        archiveId != "f2ebad774fccea6c14aa1010d3116d01e627fbbb7f82de7f2ff188bdf56ceaa4" ||
++        MagicBoxStart::profile(archiveId, diskFolder).slowramKiB != 1536 ||
++        MagicBoxStart::fileHash(bootDisk) != "9b0ee6b8e05331ba948a4e09e520e83016f0169a1de649138a867f85dbd52c2a" ||
++        MagicBoxStart::fileHash(dataDisk) != "bc8060daf88396d9fa31db6622c2d127280b4a71c8fb2982a1ac381e8cf029db") return;
++
++    auto prepared = arguments;
++    prepared["--rom"] = bootDisk;
++    prepared["--core"] = "/usr/lib/magicbox/games/amiga_libretro.so";
++    prepared["--system"] = "/usr/share/magicbox/games/bios/amiga";
++    prepared["--start-profiles"] = diskFolder;
++    std::ifstream presentation(diskFolder + "scanline-rows");
++    std::string rows;
++    if (presentation >> rows && (rows == "0" || rows == "1"))
++        prepared["--scanline-rows"] = rows;
++    std::vector<std::string> values{runner};
++    for (const auto &[key, value] : prepared) {
++        values.push_back(key);
++        values.push_back(value);
++    }
++    std::vector<char *> argv;
++    for (auto &value : values) argv.push_back(value.data());
++    argv.push_back(nullptr);
++    fprintf(stderr, "AMIGA_BATMAN_PREPARED_DISKS\n");
++    execv(runner.c_str(), argv.data());
++    fprintf(stderr, "AMIGA_BATMAN_EXEC_FAILED: %s\n", strerror(errno));
++}
++#endif
+ }
+ extern "C" void magicboxGamePinSound() { mbGamePinCPU(0); }
+ int main(int argc, char **argv) {
+@@ -608,8 +669,19 @@
+     try {
+         signal(SIGINT, interruptedSignal); signal(SIGTERM, interruptedSignal);
+         prctl(PR_SET_PDEATHSIG, SIGTERM);
++#ifdef MAGICBOX_AMIGA_WHDLOAD
++        launchPreparedBatman(arguments);
++#endif
+         mbGamePinCPU(1);
+         const auto rom = arguments.at("--rom"), path = arguments.at("--shared");
++        std::string startProfileDirectory = "/usr/share/magicbox/games";
++#ifdef MAGICBOX_STATIC_AMIGA
++        if (const auto profiles = arguments.find("--start-profiles"); profiles != arguments.end())
++            startProfileDirectory = profiles->second;
++        const bool preparedBatman = arguments.count("--start-profiles") &&
++            MagicBoxStart::profileHash(rom) == "f2ebad774fccea6c14aa1010d3116d01e627fbbb7f82de7f2ff188bdf56ceaa4";
++        const auto scanlineRows = arguments.find("--scanline-rows");
++#endif
+         const bool fresh = !std::filesystem::exists(path);
+         fd = ::open(path.c_str(), O_RDWR | O_CLOEXEC | (fresh ? O_CREAT | O_EXCL : 0), 0600);
+         if (fd < 0 || (fresh && ftruncate(fd, sizeof(Shared)))) throw std::runtime_error("Oyun belleği açılamadı.");
+@@ -674,7 +746,7 @@
+         variables["vice_vicii_filter"]="disabled";
+         variables["vice_drive_true_emulation"]="disabled";
+         variables["vice_audio_leak_emulation"]="disabled";
+-        const auto bootProfile=MagicBoxStart::profile(MagicBoxStart::profileHash(rom),"/usr/share/magicbox/games");
++        const auto bootProfile=MagicBoxStart::profile(MagicBoxStart::profileHash(rom),startProfileDirectory);
+ #endif
+ #ifdef MAGICBOX_STATIC_AMIGA
+         // The statically linked A500 engine applies these RAM preferences
+@@ -867,7 +939,7 @@
+ #ifdef MAGICBOX_SNES
+         const auto &profile = bootProfile;
+ #else
+-        MagicBoxStart::Cache initial(saveDirectory,rom,coreIdentity,systemDirectory,retro_serialize_size());
++        MagicBoxStart::Cache initial(saveDirectory,rom,coreIdentity,systemDirectory,retro_serialize_size(),startProfileDirectory);
+         fprintf(stderr,"INITIAL_STATE_LOOKUP bytes=%zu\n",retro_serialize_size());
+         bool restoredInitial=initial.load(retro_unserialize);
+         fprintf(stderr,"INITIAL_STATE_LOOKUP_DONE restored=%d\n",restoredInitial?1:0);
+@@ -919,13 +991,30 @@
+         audio->start(av.timing.sample_rate, playbackFps, adaptAudioClock);
+ #endif
+         if(shared->audioError.load())throw std::runtime_error("Oyun ses aygıtı başlatılamadı.");
+-        mbSetPresentLease(std::stoi(arguments.at("--present-fd")),std::stoul(arguments.at("--lease-offset")),std::stoul(arguments.at("--lease-bytes")));
++        const int presentationFd = std::stoi(arguments.at("--present-fd"));
++#ifdef MAGICBOX_STATIC_AMIGA
++        if (preparedBatman && scanlineRows != arguments.end()) {
++            // The existing four-row mask uses two dark rows. A reduced mask
++            // lowers the number of GPU passes without changing the game frame.
++            mb_present_scanlines mask;
++            std::memset(&mask, 255, sizeof(mask));
++            if (scanlineRows->second == "1") std::memset(mask.rgb[0], 191, sizeof(mask.rgb[0]));
++            if (ioctl(presentationFd, MB_PRESENT_SCANLINES, &mask))
++                throw std::runtime_error("Batman Returns görüntü filtresi ayarlanamadı.");
++            fprintf(stderr, "AMIGA_BATMAN_SCANLINE_ROWS %s\n",scanlineRows->second.c_str());
++        }
++#endif
++        mbSetPresentLease(presentationFd,std::stoul(arguments.at("--lease-offset")),std::stoul(arguments.at("--lease-bytes")));
+ #ifdef MAGICBOX_SNES
+         auto reserve = MBAsyncDisplay::Reserve::Standard;
+         if (refillQueue) reserve = MBAsyncDisplay::Reserve::Refill;
+         else if (bufferedNtsc || deepPal) reserve = MBAsyncDisplay::Reserve::Deep;
+         directDisplay=std::make_unique<MBAsyncDisplay>(adjustedPal || bufferedNtsc || refillQueue ? playbackFps : 0.0,
+                                                      reserve);
++#elif defined(MAGICBOX_STATIC_AMIGA)
++        directDisplay=std::make_unique<MBAsyncDisplay>(preparedBatman ? playbackFps : 0.0,
++                                                     MBAsyncDisplay::Reserve::Refill,preparedBatman);
++        if (preparedBatman) mbGamePinCPU(directDisplay->emulationCpu());
+ #else
+         directDisplay=std::make_unique<MBAsyncDisplay>();
+ #endif
+@@ -955,6 +1044,12 @@
+             audio->pause(false); audio->status();
+             const auto beforeVideo=shared->videoFrames.load();
+             frameAudio.clear();
++#ifdef MAGICBOX_STATIC_AMIGA
++            if (preparedBatman) {
++                amigaVideoStorage.resize(320 * 288);
++                magicbox_amiga_destination(amigaVideoStorage.data());
++            }
++#endif
+             retro_run();
+ #ifdef MAGICBOX_OPENBOR
+             if (openBORVideoError) throw std::runtime_error(shared->error);
+@@ -969,6 +1064,8 @@
+ #ifdef MAGICBOX_SNES
+             // This profile uses the bounded display FIFO as producer backpressure.
+             if (refillQueue) continue;
++#elif defined(MAGICBOX_STATIC_AMIGA)
++            if (preparedBatman) continue;
+ #endif
+             next += period;
+             if (Clock::now() < next) std::this_thread::sleep_until(next);
+--- a/magicbox_async_display.h
++++ b/magicbox_async_display.h
+@@ -23,6 +23,7 @@
+  struct Slot{int state=0;unsigned w=0,h=0,format=0;uint32_t sequence=0;bool indexed=false;std::vector<uint8_t> pixels;uint32_t palette[256]{};
+ #ifdef MB_ASYNC_RGB565_TRANSFER
+   bool owned=false;
++  unsigned rgbOffset=0;
+   std::vector<uint16_t> rgb565;
+ #endif
+  };
+@@ -38,8 +39,11 @@
+  const unsigned capacity,prefill;
+ #ifdef MB_ASYNC_RGB565_TRANSFER
+  static constexpr unsigned DeepPrefill=8, DeepPacedCapacity=10;
+- static constexpr unsigned RefillPrefill=12, RefillPacedCapacity=14;
+- Slot slots[RefillPacedCapacity];
++ // Limit the lead of generated frames over the screen in the prepared game.
++ static constexpr unsigned RefillPrefill=2, RefillPacedCapacity=4;
++ Slot slots[std::max(RefillPacedCapacity,DeepPacedCapacity)];
++ const bool uploadAhead;
++ const unsigned uploadCpu;
+ #else
+  Slot slots[DefaultPacedCapacity];
+ #endif
+@@ -53,7 +57,13 @@
+  std::thread worker;
+  void loop(){
+ #ifndef MB_ASYNC_TEST
+-  try{mbGamePinCPU(0);}catch(const std::exception &e){
++  try{
++#ifdef MB_ASYNC_RGB565_TRANSFER
++   mbGamePinCPU(uploadCpu);
++#else
++   mbGamePinCPU(0);
++#endif
++  }catch(const std::exception &e){
+    {std::lock_guard<std::mutex> lock(mutex);error=e.what();closing=true;}
+    changed.notify_all();return;
+   }
+@@ -93,9 +103,15 @@
+    auto &s=slots[selected];
+    const void *pixels=s.pixels.data();
+ #ifdef MB_ASYNC_RGB565_TRANSFER
+-   if(s.owned)pixels=s.rgb565.data();
+-#endif
+-   try{display.frame(pixels,s.w,s.h,s.w*(s.indexed?1:s.format==1?4:2),s.format,s.indexed?s.palette:nullptr,s.sequence);}
++   if(s.owned)pixels=s.rgb565.data()+s.rgbOffset;
++#endif
++   try{
++    display.frame(pixels,s.w,s.h,s.w*(s.indexed?1:s.format==1?4:2),s.format,s.indexed?s.palette:nullptr,s.sequence
++#ifdef MB_ASYNC_RGB565_TRANSFER
++                  ,false,uploadCpu==1,uploadAhead
++#endif
++    );
++   }
+    catch(const std::exception &e){
+     {std::lock_guard<std::mutex> lock(mutex);error=e.what();closing=true;}
+     changed.notify_all();return;
+@@ -115,7 +131,7 @@
+ #ifdef MB_ASYNC_PACED_QUEUE
+  explicit MBAsyncDisplay(double fps=0
+ #ifdef MB_ASYNC_RGB565_TRANSFER
+-  ,Reserve reserve=Reserve::Standard
++  ,Reserve reserve=Reserve::Standard,bool preferUploadAhead=false,bool separateUploadCpu=false
+ #endif
+   )
+ #ifdef MB_ASYNC_SCANLINE_PACING
+@@ -127,10 +143,19 @@
+    capacity(period.count()?(reserve==Reserve::Refill?RefillPacedCapacity:
+                            reserve==Reserve::Deep?DeepPacedCapacity:DefaultPacedCapacity):3),
+    prefill(reserve==Reserve::Refill?RefillPrefill:reserve==Reserve::Deep?DeepPrefill:DefaultPrefill),
++   uploadAhead(preferUploadAhead&&display.uploadAhead()),
++   uploadCpu(separateUploadCpu&&uploadAhead&&display.cpu1Input()?1:0),
+ #else
+    capacity(period.count()?DefaultPacedCapacity:3),prefill(DefaultPrefill),
+ #endif
+-   worker([this]{loop();}){}
++   worker([this]{loop();}){
++#if defined(MB_ASYNC_RGB565_TRANSFER) && !defined(MB_ASYNC_TEST)
++    if(uploadAhead)fprintf(stderr,"VSYNC_ASYNC_UPLOAD_AHEAD cpu=%u\n",uploadCpu);
++#endif
++   }
++#ifdef MB_ASYNC_RGB565_TRANSFER
++ unsigned emulationCpu() const { return 1-uploadCpu; }
++#endif
+ #else
+  MBAsyncDisplay():worker([this]{loop();}){}
+ #endif
+@@ -164,8 +189,8 @@
+   {std::lock_guard<std::mutex> lock(mutex);s.state=2;}changed.notify_all();return true;
+  }
+ #ifdef MB_ASYNC_RGB565_TRANSFER
+- bool takeRGB565(std::vector<uint16_t> &pixels,unsigned w,unsigned h,uint32_t sequence){
+-  if(!w||!h||w>512||h>512||pixels.size()!=size_t(w)*h)throw std::runtime_error("Invalid owned RGB565 frame");
++ bool takeRGB565(std::vector<uint16_t> &pixels,unsigned w,unsigned h,uint32_t sequence,unsigned offset=0){
++  if(!w||!h||w>512||h>512||offset>pixels.size()||pixels.size()-offset<size_t(w)*h)throw std::runtime_error("Invalid owned RGB565 frame");
+   {
+    std::unique_lock<std::mutex> lock(mutex);
+    changed.wait(lock,[&]{return closing||!error.empty()||slots[writeIndex].state==0;});
+@@ -173,6 +198,7 @@
+    if(closing)return false;
+    auto &slot=slots[writeIndex];
+    slot.rgb565.swap(pixels);
++   slot.rgbOffset=offset;
+    slot.w=w;slot.h=h;slot.format=2;slot.sequence=sequence;slot.indexed=false;slot.owned=true;
+    slot.state=2;writeIndex=(writeIndex+1)%capacity;++queued;
+   }

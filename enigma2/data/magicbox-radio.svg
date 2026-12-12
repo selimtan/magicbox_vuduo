@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080">
+  <defs>
+    <linearGradient id="background" x2="1" y2="1">
+      <stop stop-color="#061126"/><stop offset="1" stop-color="#112f51"/>
+    </linearGradient>
+    <radialGradient id="glow">
+      <stop stop-color="#137d99" stop-opacity=".4"/><stop offset="1" stop-color="#137d99" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="accent">
+      <stop stop-color="#3ee8ff"/><stop offset="1" stop-color="#3185de"/>
+    </linearGradient>
+  </defs>
+  <rect width="1920" height="1080" fill="url(#background)"/>
+  <ellipse cx="1390" cy="410" rx="600" ry="560" fill="url(#glow)"/>
+  <g fill="none" stroke="#3ee8ff" stroke-opacity=".07" stroke-width="2">
+    <circle cx="1440" cy="420" r="330"/><circle cx="1440" cy="420" r="430"/>
+    <circle cx="1440" cy="420" r="530"/>
+  </g>
+  <rect x="152" y="341" width="78" height="7" rx="3.5" fill="#3ee8ff"/>
+  <text x="146" y="479" fill="#edf6ff" font-family="DejaVu Sans, sans-serif" font-size="105" font-weight="bold" letter-spacing="-3">Magic Box OS</text>
+  <text x="153" y="551" fill="#78bfd6" font-family="DejaVu Sans, sans-serif" font-size="31" letter-spacing="7">RADYO / MÜZİK</text>
+  <path d="M152 605 H860" stroke="url(#accent)" stroke-width="2"/>
+  <g stroke="url(#accent)" stroke-width="8" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M1320 345 L1515 255"/>
+    <rect x="1235" y="350" width="330" height="220" rx="32"/>
+    <circle cx="1333" cy="458" r="54"/>
+    <circle cx="1333" cy="458" r="22"/>
+    <path d="M1440 416 H1510 M1440 445 H1510 M1440 474 H1480"/>
+    <circle cx="1497" cy="523" r="10"/>
+  </g>
+  <path d="M0 872 Q530 725 1070 856 T1920 804" fill="none" stroke="#3ee8ff" stroke-opacity=".1" stroke-width="2"/>
+</svg>

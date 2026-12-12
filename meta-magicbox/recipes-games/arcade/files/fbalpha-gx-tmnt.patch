@@ -1,0 +1,307 @@
+--- a/src/burn/drv/konami/d_tmnt.cpp
++++ b/src/burn/drv/konami/d_tmnt.cpp
+@@ -1,3 +1,5 @@
++#include <memory>
++extern "C" void magicboxGamePinSound();
+ #include "tiles_generic.h"
+ #include "m68000_intf.h"
+ #include "z80_intf.h"
+@@ -47,6 +49,12 @@
+ static INT32 LayerColourBase[3];
+ static INT32 SpriteColourBase;
+ static INT32 LayerPri[3];
++#include "tmnt-sound-worker.h"
++static std::unique_ptr<TmntSoundWorker> tmntSoundWorker;
++static bool tmntSoundParallel = false;
++static bool tmntSoundIrq = false;
++static UINT8 tmntSoundPort = 0;
++static INT32 tmntSoundCycles = 0;
+ static UINT8 DrvSoundLatch;
+ static INT32 PriorityFlag;
+ 
+@@ -2473,9 +2481,13 @@
+ 		case 0x0a0001: {
+ 			static INT32 Last;
+ 			if (Last == 0x08 && (d & 0x08) == 0) {
+-				ZetOpen(0);
+-				ZetSetIRQLine(0, ZET_IRQSTATUS_ACK);
+-				ZetClose();
++				if (tmntSoundParallel) {
++					tmntSoundIrq = true;
++				} else {
++					ZetOpen(0);
++					ZetSetIRQLine(0, ZET_IRQSTATUS_ACK);
++					ZetClose();
++				}
+ 			}
+ 			Last = d & 0x08;
+ 			
+@@ -3838,7 +3850,7 @@
+ 		
+ 		case 0xa000: {
+ 			ZetSetIRQLine(0, ZET_IRQSTATUS_NONE);
+-			return DrvSoundLatch;
++			return tmntSoundParallel ? tmntSoundPort : DrvSoundLatch;
+ 		}
+ 		
+ 		case 0xc001: {
+@@ -5294,6 +5306,9 @@
+ 
+ static INT32 TmntExit()
+ {
++	tmntSoundWorker.reset();
++	tmntSoundParallel = false;
++
+ 	UPD7759Exit();
+ 	K007232Exit();
+ 	
+@@ -5564,10 +5579,67 @@
+ 	}
+ 	
+ 	TitleSamplePos = Addr;
++}
++
++
++static void TmntSoundSlice(TmntSoundWorker::Controls input, INT32 target, INT16 *samples)
++{
++	tmntSoundPort = input.latch;
++	ZetOpen(0);
++	if (input.irq) ZetSetIRQLine(0, ZET_IRQSTATUS_ACK);
++	tmntSoundCycles += ZetRun(target - tmntSoundCycles);
++	ZetClose();
++	if (!samples) return;
++	BurnYM2151Render(samples, 1);
++	K007232Update(0, samples, 1);
++	UPD7759Update(0, samples, 1);
++	if (PlayTitleSample) RenderTitleSample(samples, 1);
++}
++
++extern "C" void mbTmntEnableSoundWorker()
++{
++	const char *driver = BurnDrvGetTextA(DRV_NAME);
++	if (driver && !strcmp(driver, "tmnt") && !tmntSoundWorker)
++		tmntSoundWorker = std::make_unique<TmntSoundWorker>(TmntSoundSlice);
+ }
+ 
++static void TmntParallelFrame(INT32 slices)
++{
++	if (DrvReset) TmntDoReset();
++	DrvMakeInputs();
++	tmntSoundCycles = 0;
++	tmntSoundParallel = true;
++	tmntSoundWorker->begin(slices, pBurnSoundOut);
++	SekNewFrame();
++	SekOpen(0);
++	const INT32 increment = (8000000 / 60) / slices;
++	const INT32 remainder = (8000000 / 60) % slices;
++	INT32 done = 0, target = 0, residual = 0;
++	for (INT32 slice = 0; slice < slices; ++slice) {
++		tmntSoundIrq = false;
++		target += increment;
++		residual += remainder;
++		if (residual >= slices) {
++			++target;
++			residual -= slices;
++		}
++		done += SekRun(target - done);
++		if (slice + 1 == slices && bIrqEnable) SekSetIRQLine(5, SEK_IRQSTATUS_AUTO);
++		tmntSoundWorker->controls(slice, {DrvSoundLatch, tmntSoundIrq});
++	}
++	SekClose();
++	if (pBurnDraw) TmntDraw();
++	tmntSoundWorker->finish();
++	tmntSoundParallel = false;
++}
++
+ static INT32 TmntFrame()
+ {
++	if (tmntSoundWorker && nBurnSoundLen > 0 && nBurnSoundLen <= TmntSoundWorker::maxSlices) {
++		TmntParallelFrame(nBurnSoundLen);
++		return 0;
++	}
++
+ 	INT32 nInterleave = nBurnSoundLen;
+ 	INT32 nSoundBufferPos = 0;
+ 
+--- a/src/burn/drv/konami/k051960.cpp
++++ b/src/burn/drv/konami/k051960.cpp
+@@ -84,6 +84,7 @@
+ 				sy = oy + 16 * y;
+ 				sy -= nSpriteYOffset;
+ 				sy -= 16;
++				if (sy <= -16 || sy >= nScreenHeight) continue;
+ 				
+ 				for (x = 0; x < w; x++)	{
+ 					INT32 c = Code;
+@@ -98,17 +99,34 @@
+ 					sx -= 104;
+ 					sx -= nSpriteXOffset;
+ 					
+-					if (xFlip) {
+-						if (yFlip) {
+-							Render16x16Tile_Mask_FlipXY_Clip(pTransDraw, c, sx, sy, Colour, 4, 0, 0, pSrc);
++					if (sx <= -16 || sx >= nScreenWidth) continue;
++					if (sx >= 0 && sx <= nScreenWidth - 16 && sy >= 0 && sy <= nScreenHeight - 16) {
++						if (xFlip) {
++							if (yFlip) {
++								Render16x16Tile_Mask_FlipXY(pTransDraw, c, sx, sy, Colour, 4, 0, 0, pSrc);
++							} else {
++								Render16x16Tile_Mask_FlipX(pTransDraw, c, sx, sy, Colour, 4, 0, 0, pSrc);
++							}
+ 						} else {
+-							Render16x16Tile_Mask_FlipX_Clip(pTransDraw, c, sx, sy, Colour, 4, 0, 0, pSrc);
++							if (yFlip) {
++								Render16x16Tile_Mask_FlipY(pTransDraw, c, sx, sy, Colour, 4, 0, 0, pSrc);
++							} else {
++								Render16x16Tile_Mask(pTransDraw, c, sx, sy, Colour, 4, 0, 0, pSrc);
++							}
+ 						}
+ 					} else {
+-						if (yFlip) {
+-							Render16x16Tile_Mask_FlipY_Clip(pTransDraw, c, sx, sy, Colour, 4, 0, 0, pSrc);
++						if (xFlip) {
++							if (yFlip) {
++								Render16x16Tile_Mask_FlipXY_Clip(pTransDraw, c, sx, sy, Colour, 4, 0, 0, pSrc);
++							} else {
++								Render16x16Tile_Mask_FlipX_Clip(pTransDraw, c, sx, sy, Colour, 4, 0, 0, pSrc);
++							}
+ 						} else {
+-							Render16x16Tile_Mask_Clip(pTransDraw, c, sx, sy, Colour, 4, 0, 0, pSrc);
++							if (yFlip) {
++								Render16x16Tile_Mask_FlipY_Clip(pTransDraw, c, sx, sy, Colour, 4, 0, 0, pSrc);
++							} else {
++								Render16x16Tile_Mask_Clip(pTransDraw, c, sx, sy, Colour, 4, 0, 0, pSrc);
++							}
+ 						}
+ 					}
+ 				}
+--- a/src/burn/drv/konami/k052109.cpp
++++ b/src/burn/drv/konami/k052109.cpp
+@@ -148,27 +148,27 @@
+ 	INT32 Priority = nLayer >> 4;
+ 	nLayer &= 0x03;
+ 
++	const UINT8 *tiles = K052109Ram + (nLayer << 11);
+ 	for (INT32 my = 0; my < 256; my++) {
+ 
+ 		INT32 y2 = (my - (K052109ScrollYOff[nLayer] + 16)) & 0xff;
+ 		if (y2 < 0 || y2 >= nScreenHeight) continue;
+ 
++
++		const INT32 xScroll = K052109EnableLine[nLayer] ?
++			(104 + K052109ScrollRows[nLayer][my] + K052109ScrollXOff[nLayer]) & 0x1ff : 0;
++		const INT32 y = my - ((K052109ScrollY[nLayer] + K052109ScrollYOff[nLayer] + 16) & 0xff);
+ 		for (INT32 mx = 0; mx < 64; mx++) {
+ 			INT32 TileIndex = ((my >> 3) << 6) | mx;
+ 
+-			INT32 Colour = K052109Ram[TileIndex + 0x0000];
+-			INT32 Code = K052109Ram[TileIndex + 0x2000] + (K052109Ram[TileIndex + 0x4000] << 8);
+-			
+-			if (nLayer == 1) {
+-				Colour = K052109Ram[TileIndex + 0x0800];
+-				Code = K052109Ram[TileIndex + 0x2800] + (K052109Ram[TileIndex + 0x4800] << 8);
+-			}
+-			
+-			if (nLayer == 2) {
+-				Colour = K052109Ram[TileIndex + 0x1000];
+-				Code = K052109Ram[TileIndex + 0x3000] + (K052109Ram[TileIndex + 0x5000] << 8);
+-			}
+-			
++
++			INT32 x = 8 * mx - xScroll;
++			if (x < -8) x += 512;
++			if (x <= -8 || x >= nScreenWidth) continue;
++
++			INT32 Colour = tiles[TileIndex];
++			INT32 Code = tiles[TileIndex + 0x2000] + (tiles[TileIndex + 0x4000] << 8);
++
+ 			INT32 Bank = K052109CharRomBank[(Colour & 0x0c) >> 2];
+ 			if (has_extra_video_ram) Bank = (Colour & 0x0c) >> 2;	/* kludge for X-Men */
+ 
+@@ -187,17 +187,6 @@
+ 			if (xFlip && !(K052109FlipEnable & 1)) xFlip = 0;
+ 			if (yFlip && !(K052109FlipEnable & 2)) yFlip = 0;
+ 
+-			INT32 x = 8 * mx;
+-			INT32 y = my;
+-
+-			y -= (K052109ScrollY[nLayer] + K052109ScrollYOff[nLayer] + 16) & 0xff;
+-			if (K052109EnableLine[nLayer]) x -= (104 + K052109ScrollRows[nLayer][my] + K052109ScrollXOff[nLayer]) & 0x1ff;
+-
+-			if (x < -8) x += 512;
+-			if (y < -8) y += 256;
+-
+-			if (x >= nScreenWidth) continue;
+-
+ 			UINT8 *src = pSrc + (Code * 0x40);
+ 			src += (yFlip ? (~y & 7) : (y & 7)) << 3;
+ 
+@@ -231,23 +220,31 @@
+ 	Priority = nLayer >> 4;
+ 	nLayer &= 0x03;
+ 
++	const UINT8 *tiles = K052109Ram + (nLayer << 11);
+ 	for (my = 0; my < 32; my++) {
+ 		for (mx = 0; mx < 64; mx++) {
+ 			TileIndex = (my << 6) | mx;
+ 
+-			Colour = K052109Ram[TileIndex + 0x0000];
+-			Code = K052109Ram[TileIndex + 0x2000] + (K052109Ram[TileIndex + 0x4000] << 8);
+-			
+-			if (nLayer == 1) {
+-				Colour = K052109Ram[TileIndex + 0x0800];
+-				Code = K052109Ram[TileIndex + 0x2800] + (K052109Ram[TileIndex + 0x4800] << 8);
+-			}
+-			
+-			if (nLayer == 2) {
+-				Colour = K052109Ram[TileIndex + 0x1000];
+-				Code = K052109Ram[TileIndex + 0x3000] + (K052109Ram[TileIndex + 0x5000] << 8);
+-			}
+-			
++			x = 8 * mx;
++			y = 8 * my;
++
++			INT32 scrollx = K052109ScrollX[nLayer] + K052109ScrollXOff[nLayer];
++			INT32 scrolly = K052109ScrollY[nLayer] + K052109ScrollYOff[nLayer];
++
++			if (K052109EnableRows[nLayer]) scrollx += K052109ScrollRows[nLayer][(((my << 3) - scrolly) &  0xff) >> 3];
++			if (K052109EnableCols[nLayer]) scrolly += K052109ScrollCols[nLayer][mx];
++
++			x -= (scrollx + 104) & 0x1ff;
++			y -= (scrolly +  16) & 0xff;
++
++			if (x < -8) x += 512;
++			if (y < -8) y += 256;
++
++			if (x <= -8 || x >= nScreenWidth || y <= -8 || y >= nScreenHeight) continue;
++
++			Colour = tiles[TileIndex];
++			Code = tiles[TileIndex + 0x2000] + (tiles[TileIndex + 0x4000] << 8);
++
+ 			Bank = K052109CharRomBank[(Colour & 0x0c) >> 2];
+ 			if (has_extra_video_ram) Bank = (Colour & 0x0c) >> 2;	/* kludge for X-Men */
+ 		
+@@ -265,23 +262,6 @@
+ 			if (xFlip && !(K052109FlipEnable & 1)) xFlip = 0;
+ 			if (yFlip && !(K052109FlipEnable & 2)) yFlip = 0;
+ 
+-			x = 8 * mx;
+-			y = 8 * my;
+-
+-			INT32 scrollx = K052109ScrollX[nLayer] + K052109ScrollXOff[nLayer];
+-			INT32 scrolly = K052109ScrollY[nLayer] + K052109ScrollYOff[nLayer];
+-
+-			if (K052109EnableRows[nLayer]) scrollx += K052109ScrollRows[nLayer][(((my << 3) - scrolly) &  0xff) >> 3];
+-			if (K052109EnableCols[nLayer]) scrolly += K052109ScrollCols[nLayer][mx];
+-
+-			x -= (scrollx + 104) & 0x1ff;
+-			y -= (scrolly +  16) & 0xff;
+-
+-			if (x < -8) x += 512;
+-			if (y < -8) y += 256;
+-
+-			if (x >= nScreenWidth || y >= nScreenHeight) continue;
+-
+ 			if (Opaque) {
+ 				if (x >= 0 && x <= (nScreenWidth - 8) && y >= 0 && y <= (nScreenHeight - 8)) {
+ 					if (xFlip) {

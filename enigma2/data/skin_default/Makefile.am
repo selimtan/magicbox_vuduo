@@ -38,7 +38,9 @@ dist_install_DATA = \
 	noprev.png \
 	overscan1280x720.png \
 	overscan1920x1080.png \
+	magicbox-overscan.svg \
 	picon_default.png \
+	magicbox-picon.svg \
 	position_arrow.png \
 	position_pointer.png \
 	prev.png \

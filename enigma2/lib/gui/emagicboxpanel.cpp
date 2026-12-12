@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <lib/driver/rc.h>
 #include <lib/gdi/gfont.h>
+#include <lib/gui/emagicboxdrawing.h>
 #include <lib/gui/emagicboxframe.h>
 #include <lib/gui/emagicboxpanel.h>
 #include <linux/input.h>
@@ -162,9 +163,10 @@ void eMagicBoxPanel::paint(gPainter &painter)
 	const int w = size().width(), h = size().height();
 	if (!w || !h)
 		return;
+	const MagicBoxDrawing::Layout layout(size());
 	auto rect = [&](int x, int y, int a, int b)
-	{ return eRect(x * w / 1280, y * h / 720, a * w / 1280, b * h / 720); };
-	ePtr<gFont> font = new gFont("MagicBox", 24 * h / 720);
+	{ return layout.box(x, y, a, b); };
+	ePtr<gFont> font = layout.font(24);
 	auto text = [&](int x, int y, int a, int b, const std::string &value, unsigned color, bool center = false)
 	{
 		painter.setFont(font);

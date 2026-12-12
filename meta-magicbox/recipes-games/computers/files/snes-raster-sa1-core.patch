@@ -1,0 +1,185 @@
+--- a/source/sa1cpu.c
++++ b/source/sa1cpu.c
+@@ -9,8 +9,29 @@
+ #define CPU SA1
+ #define ICPU SA1
+ 
+-#define S9xGetByte S9xSA1GetByte
+-#define S9xGetWord S9xSA1GetWord
++static inline uint8_t mbSA1ReadByte(uint32_t address)
++{
++   const uint8_t *mapped = SA1.Map[(address >> MEMMAP_SHIFT) & MEMMAP_MASK];
++   if ((uintptr_t)mapped >= MAP_LAST)
++      return mapped[address & 0xffff];
++   return S9xSA1GetByte(address);
++}
++
++static inline uint16_t mbSA1ReadWord(uint32_t address)
++{
++   const uint8_t *mapped = SA1.Map[(address >> MEMMAP_SHIFT) & MEMMAP_MASK];
++   const unsigned offset = address & 0xffff;
++   if ((uintptr_t)mapped >= MAP_LAST && (offset & (MEMMAP_BLOCK_SIZE - 1)) != MEMMAP_BLOCK_SIZE - 1)
++   {
++      const uint8_t low = mapped[offset];
++      OpenBus = low;
++      return low | (uint16_t)(mapped[offset + 1] << 8);
++   }
++   return S9xSA1GetWord(address);
++}
++
++#define S9xGetByte mbSA1ReadByte
++#define S9xGetWord mbSA1ReadWord
+ #define S9xSetByte S9xSA1SetByte
+ #define S9xSetWord S9xSA1SetWord
+ #define S9xSetPCBase S9xSA1SetPCBase
+--- a/source/sa1cpu.c
++++ b/source/sa1cpu.c
+@@ -72,6 +72,93 @@
+ 
+ #include "cpuops.c"
+ 
++
++static bool kirby_polls, mario_poll;
++static unsigned sa1_poll_batches;
++
++void mbEnableSa1Polls(bool enable)
++{
++   static const uint8_t kirby[] = {0xad, 0xa4, 0x72, 0xf0, 0xfb};
++   static const uint8_t mario[] = {0xa5, 0x00, 0xf0, 0xfc};
++   kirby_polls = enable && Settings.SA1 && Memory.CalculatedSize >= 0x2972 &&
++                 !memcmp(Memory.ROM + 0x2d4, kirby, sizeof(kirby)) &&
++                 !memcmp(Memory.ROM + 0x296d, kirby, sizeof(kirby));
++   mario_poll = enable && Settings.SA1 && Memory.CalculatedSize >= 0x8173 &&
++                !memcmp(Memory.ROM + 0x816f, mario, sizeof(mario));
++}
++
++static inline bool mbFinishSa1Poll(uint8_t *start, unsigned load_length, uint32_t address,
++                                  SOpcodes *table)
++{
++   uint8_t *const branch = start + load_length;
++   const bool first_is_branch = SA1.PC == branch;
++   const uintptr_t target = (uintptr_t)start - (uintptr_t)SA1.PCBase;
++   const unsigned offset = address & 0xffff;
++   const uint8_t *const mapped = SA1.Map[(address >> MEMMAP_SHIFT) & MEMMAP_MASK];
++   const bool word = load_length == 3;
++   if ((!first_is_branch && SA1.PC != start) || SA1.S9xOpcodes != table ||
++       target > 0xffff - load_length - 2 || (first_is_branch && !SA1CheckZero()) ||
++       (uintptr_t)mapped < MAP_LAST || mapped[offset] ||
++       (word && ((offset & MEMMAP_MASK) == MEMMAP_MASK || mapped[offset + 1])))
++      return false;
++
++   ++sa1_poll_batches;
++   /* The first branch can stop SA-1 before it executes any loads. */
++   if (first_is_branch)
++   {
++      SA1.PCAtOpcodeStart = branch;
++      SA1.PC = start;
++      OpAddress = (uint32_t)target;
++      CPUShutdown();
++      if (!SA1.Executing)
++         return true;
++   }
++   if (word)
++      SA1.Registers.A.W = 0;
++   else
++      SA1.Registers.AL = 0;
++   SA1._Zero = 0;
++   SA1._Negative = 0;
++   OpenBus = 0;
++   SA1.PCAtOpcodeStart = branch;
++   SA1.PC = start;
++   OpAddress = (uint32_t)target;
++   CPUShutdown();
++   if (!first_is_branch && SA1.Executing)
++   {
++      /* LDA, BEQ, LDA, with the same RAM still visible for this budget. */
++      SA1.PCAtOpcodeStart = start;
++      SA1.PC = branch;
++      OpAddress = address;
++   }
++   return true;
++}
++
++static inline bool mbDispatchSa1Poll(void)
++{
++   uint8_t *const rom = Memory.ROM;
++   const uintptr_t offset = (uintptr_t)SA1.PC - (uintptr_t)rom;
++   if (kirby_polls)
++   {
++      uint8_t *start;
++      switch (offset)
++      {
++         case 0x2d4: case 0x2d7: start = rom + 0x2d4; break;
++         case 0x296d: case 0x2970: start = rom + 0x296d; break;
++         default: return false;
++      }
++      return mbFinishSa1Poll(start, 3, SA1.ShiftedDB + 0x72a4, S9xSA1OpcodesM0X0);
++   }
++   if (mario_poll && (offset == 0x816f || offset == 0x8171))
++      return mbFinishSa1Poll(rom + 0x816f, 2, SA1.Registers.D.W, S9xSA1OpcodesM1X0);
++   return false;
++}
++
++unsigned mbSa1PollBatches(void)
++{
++   return sa1_poll_batches;
++}
++
+ void S9xSA1MainLoop()
+ {
+    int32_t i;
+@@ -92,6 +179,9 @@
+          SA1.Flags &= ~IRQ_PENDING_FLAG;
+    }
+ 
++   if ((kirby_polls || mario_poll) && SA1.Executing && mbDispatchSa1Poll())
++      return;
++
+    for (i = 0; i < 3 && SA1.Executing; i++)
+    {
+       SA1.PCAtOpcodeStart = SA1.PC;
+--- a/libretro.c
++++ b/libretro.c
+@@ -469,8 +469,12 @@
+ void mbExposeRasterVRAM(void);
+ void mbFinishRaster(void);
+ 
++#include <stdio.h>
++extern unsigned mbSa1PollBatches(void);
++
+ void retro_deinit(void)
+ {
++   fprintf(stderr, "SNES_SA1_IDLE_POLLS %u\n", mbSa1PollBatches());
+    mbFinishRaster();
+    mbReportFixedPalette();
+    if (Settings.SPC7110)
+@@ -1018,8 +1022,12 @@
+    return true;
+ }
+ 
++extern void mbEnableSa1Polls(bool enable);
++extern unsigned mbSa1PollBatches(void);
++
+ void retro_cheat_reset(void)
+ {
++   mbEnableSa1Polls(false);
+    S9xDeleteCheats();
+    S9xApplyCheats();
+ }
+@@ -1028,6 +1036,7 @@
+ 
+ void retro_cheat_set(unsigned index, bool enabled, const char* code)
+ {
++   mbEnableSa1Polls(false);
+    uint32_t address;
+    uint8_t val;
+ 
+@@ -1140,6 +1149,8 @@
+    if (!LoadROM(game->path))
+ #endif
+       return false;
++
++   mbEnableSa1Polls(true);
+ 
+    Settings.FrameTime = (Settings.PAL ? Settings.FrameTimePAL : Settings.FrameTimeNTSC);
+ 

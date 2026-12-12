@@ -1,0 +1,278 @@
+--- a/src/burn/drv/capcom/magicbox_cps_indexed.h
++++ b/src/burn/drv/capcom/magicbox_cps_indexed.h
+@@ -9,4 +9,9 @@
+ void MB8Invalidate(void);
+ unsigned MB8Color(UINT32 color);
+ UINT32 *MB8Palette(UINT32 *palette);
++extern bool MB8SelectivePens;
++void MB8PrepareTilePens(bool enabled);
++UINT16 MB8TilePens(UINT32 address, unsigned width);
++UINT32 *MB8PalettePens(UINT32 *palette, UINT16 pens);
++const UINT32 *MB8SelectiveWordPairs(const UINT32 *palette, const UINT32 *indices, UINT16 pens);
+ #endif
+--- a/src/burn/drv/capcom/magicbox_cps_indexed.cpp
++++ b/src/burn/drv/capcom/magicbox_cps_indexed.cpp
+@@ -1,14 +1,51 @@
+ #include "cps.h"
+ #include "magicbox_cps_indexed.h"
+ #include <string.h>
++#include "cps1-indexed-tile-pens.h"
++#include "cps1-indexed-word-pairs.h"
+ int MB8Enabled=0,MB8Ready=0,MB8Overflow=0;
+ unsigned MB8Colors=0;
+ UINT8 MB8Pixels[384*224];
+ UINT32 MB8Argb[256];
+ static UINT32 colorCodes[65536],generation=0,paletteSerial=1;
+-struct PaletteCache {UINT32 serial,indices[16];};
++struct PaletteCache {UINT32 serial,indices[16]; UINT16 knownPens;};
+ static PaletteCache palettes[192];
+-void MB8Invalidate(void){if(!++paletteSerial){memset(palettes,0,sizeof(palettes));paletteSerial=1;}}
++
++namespace {
++struct MB8SelectivePairPalette {
++   UINT32 checked, indices[16], pairs[256];
++   UINT16 checkedPens, builtPens;
++};
++
++MB8SelectivePairPalette selectivePairs[192];
++}
++
++const UINT32 *MB8SelectiveWordPairs(const UINT32 *palette, const UINT32 *indices, UINT16 pens)
++{
++   const unsigned index = (palette - CpsPal) / 16;
++   if (index >= 192)
++      return nullptr;
++   auto &entry = selectivePairs[index];
++   if (entry.checked != paletteSerial) {
++      entry.checked = paletteSerial;
++      entry.checkedPens = 0;
++   }
++   unsigned pending = pens & ~entry.checkedPens;
++   while (pending) {
++      const unsigned pen = __builtin_ctz(pending);
++      const unsigned bit = 1U << pen;
++      const UINT32 value = indices[pen];
++      if (!(entry.builtPens & bit) || entry.indices[pen] != value) {
++         entry.indices[pen] = value;
++         MB8UpdateWordPairPen(entry.pairs,entry.indices,pen);
++         entry.builtPens |= bit;
++      }
++      pending &= pending - 1;
++   }
++   entry.checkedPens |= pens;
++   return entry.pairs;
++}
++void MB8Invalidate(void){if(!++paletteSerial){memset(palettes,0,sizeof(palettes));memset(selectivePairs,0,sizeof(selectivePairs));paletteSerial=1;}}
+ void MB8Begin(void){
+  if(++generation==0x1000000U){memset(colorCodes,0,sizeof(colorCodes));generation=1;}
+  MB8Colors=0;MB8Overflow=0;MB8Ready=0;MB8Invalidate();
+@@ -26,6 +63,27 @@
+  const unsigned index=(palette-CpsPal)/16;
+  if(index>=192){MB8Overflow=1;return palettes[0].indices;}
+  PaletteCache *entry=&palettes[index];
+- if(entry->serial!=paletteSerial){entry->indices[0]=0;for(unsigned i=1;i<16;++i)entry->indices[i]=MB8Color(palette[i]);entry->serial=paletteSerial;}
++ if(entry->serial!=paletteSerial){entry->indices[0]=0;for(unsigned i=1;i<16;++i)entry->indices[i]=MB8Color(palette[i]);entry->serial=paletteSerial;entry->knownPens=0xfffe;}
+  return entry->indices;
+ }
++
++UINT32 *MB8PalettePens(UINT32 *palette, UINT16 pens)
++{
++   const unsigned index = (palette - CpsPal) / 16;
++   if (index >= 192)
++      return MB8Palette(palette);
++   auto &entry = palettes[index];
++   if (entry.serial != paletteSerial) {
++      entry.serial = paletteSerial;
++      entry.knownPens = 0;
++      entry.indices[0] = 0;
++   }
++   unsigned pending = pens & ~entry.knownPens;
++   while (pending) {
++      const unsigned pen = __builtin_ctz(pending);
++      entry.indices[pen] = MB8Color(palette[pen]);
++      pending &= pending - 1;
++   }
++   entry.knownPens |= pens;
++   return entry.indices;
++}
+--- a/src/burn/drv/capcom/ctv_do.h
++++ b/src/burn/drv/capcom/ctv_do.h
+@@ -48,7 +48,24 @@
+ 
+   ctp = CpstPal;
+ #if CU_BPP==1
+-  ctp=MB8Palette(CpstPal);
++#if CU_CARE==0 && CU_MASK==0 && defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
++  const UINT32 *wordPairs = nullptr;
++#endif
++  if (MB8SelectivePens) {
++     if (MB8Overflow)
++        return 0;
++     const UINT16 pens = MB8TilePens(nCpstTile, CU_SIZE);
++     if (!pens)
++        return 1;
++     ctp = MB8PalettePens(CpstPal, pens);
++     if (MB8Overflow)
++        return 0;
++#if CU_CARE==0 && CU_MASK==0 && defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
++     wordPairs = MB8SelectiveWordPairs(CpstPal,ctp,pens);
++#endif
++  } else {
++     ctp=MB8Palette(CpstPal);
++  }
+ #endif
+ 
+ for (y = 0; y < CU_SIZE; y++, pCtvLine += nBurnPitch, pCtvTile += nCtvTileAdd
+@@ -141,7 +158,11 @@
+ #endif
+ 
+ #if CU_BPP==1 && CU_CARE==0 && CU_MASK==0
++#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
++#define DRAW_8 { nBlank |= b; if(wordPairs){MB8DrawWordPairs(pPix,b,wordPairs,CU_FLIPX);pPix+=8;}else if(MBSpan8(pPix,b,ctp,CU_FLIPX)){pPix+=8;b=0;}else{EIGHT(DO_PIX)} }
++#else
+ #define DRAW_8 { nBlank |= b; if(MBSpan8(pPix,b,ctp,CU_FLIPX)){pPix+=8;b=0;}else{EIGHT(DO_PIX)} }
++#endif
+ #else
+ #define DRAW_8 nBlank |= b; EIGHT(DO_PIX)
+ #endif
+--- a/src/burn/drv/capcom/cpst.cpp
++++ b/src/burn/drv/capcom/cpst.cpp
+@@ -13,6 +13,7 @@
+ 
+ #include "magicbox_cps_indexed.h"
+ #include "magicbox_span8.h"
++#include "cps1-indexed-word-pairs.h"
+ #include "ctv.h"
+ 
+ /* CPS Tiles */
+--- a/src/burner/libretro/libretro.cpp
++++ b/src/burner/libretro/libretro.cpp
+@@ -2100,6 +2100,10 @@
+    nInterpolation = 1;
+ 
+    BurnDrvInit();
++   const char *shortName = BurnDrvGetTextA(DRV_NAME);
++   MB8PrepareTilePens(shortName && (!strcmp(shortName,"knights") || !strcmp(shortName,"nemo") || !strcmp(shortName,"cawing")));
++   if (MB8SelectivePens)
++      fprintf(stderr,"CPS1_INDEXED_TILE_PENS\nCPS1_INDEXED_SELECTIVE_WORD_PAIRS\n");
+ 
+    if (log_cb)
+       log_cb(RETRO_LOG_INFO, "[FBA] Game: %s\n", game_zip_name);
+--- /dev/null
++++ b/src/burn/drv/capcom/cps1-indexed-tile-pens.h
+@@ -0,0 +1,56 @@
++#ifndef MAGICBOX_CPS1_INDEXED_TILE_PENS_H
++#define MAGICBOX_CPS1_INDEXED_TILE_PENS_H
++
++#include <memory>
++#include <new>
++
++namespace {
++
++constexpr unsigned mbTileBytes[] = {64, 128, 512};
++constexpr UINT16 mbAllPens = 0xfffe;
++std::unique_ptr<UINT16[]> mbTilePenMasks[3];
++UINT16 mbBytePenMasks[256];
++
++}
++
++bool MB8SelectivePens = false;
++
++void MB8PrepareTilePens(bool enabled)
++{
++   MB8SelectivePens = enabled && CpsGfx && nCpsGfxLen;
++   for (unsigned size = 0; size < 3; ++size) {
++      const unsigned count = MB8SelectivePens ? nCpsGfxLen / mbTileBytes[size] : 0;
++      mbTilePenMasks[size].reset(count ? new(std::nothrow) UINT16[count]() : nullptr);
++   }
++   if (!MB8SelectivePens)
++      return;
++   for (unsigned value = 0; value < 256; ++value)
++      mbBytePenMasks[value] = ((1U << (value & 15)) | (1U << (value >> 4))) & mbAllPens;
++}
++
++UINT16 MB8TilePens(UINT32 address, unsigned width)
++{
++   const unsigned kind = width == 8 ? 0 : width == 16 ? 1 : 2;
++   const unsigned bytes = mbTileBytes[kind];
++   if (!mbTilePenMasks[kind] || (address & (bytes - 1)) ||
++       address >= nCpsGfxLen || nCpsGfxLen - address < bytes)
++      return mbAllPens;
++   UINT16 &cached = mbTilePenMasks[kind][address / bytes];
++   if (cached & 1)
++      return cached & mbAllPens;
++
++   UINT16 pens = 0;
++   const UINT8 *data = CpsGfx + address;
++   // An 8x8 texture stores its four visible bytes in an eight-byte row.
++   const unsigned rowBytes = width == 32 ? 16 : 8;
++   const unsigned visibleBytes = width / 2;
++   for (unsigned y = 0; y < width && pens != mbAllPens; ++y) {
++      for (unsigned x = 0; x < visibleBytes; ++x)
++         pens |= mbBytePenMasks[data[y * rowBytes + x]];
++   }
++   // Pen zero is transparent. Its bit marks an initialized entry.
++   cached = pens | 1;
++   return pens;
++}
++
++#endif
+--- /dev/null
++++ b/src/burn/drv/capcom/cps1-indexed-word-pairs.h
+@@ -0,0 +1,56 @@
++#ifndef MAGICBOX_CPS1_INDEXED_WORD_PAIRS_H
++#define MAGICBOX_CPS1_INDEXED_WORD_PAIRS_H
++
++static inline void MB8BuildWordPairs(UINT32 *words, const UINT32 *indices)
++{
++   for (unsigned high = 0; high < 16; ++high) {
++      const UINT32 left = high ? indices[high] | 0x00ff0000U : 0;
++      for (unsigned low = 0; low < 16; ++low) {
++         const UINT32 right = low ? (indices[low] << 8) | 0xff000000U : 0;
++         words[high * 16 + low] = left | right;
++      }
++   }
++}
++
++static inline void MB8UpdateWordPairPen(UINT32 *words, const UINT32 *indices, unsigned pen)
++{
++   const UINT32 left = indices[pen] | 0x00ff0000U;
++   const UINT32 right = (indices[pen] << 8) | 0xff000000U;
++   words[pen] = right;
++   words[pen * 16] = left;
++   for (unsigned other = 1; other < 16; ++other) {
++      const UINT32 index = indices[other];
++      words[pen * 16 + other] = left | (index << 8) | 0xff000000U;
++      words[other * 16 + pen] = (index | 0x00ff0000U) | right;
++   }
++}
++
++static inline void MB8StoreWordPair(UINT8 *output, UINT32 a, UINT32 b)
++{
++   const UINT32 coverage = (a >> 16) | (b & 0xffff0000U);
++   if (!coverage)
++      return;
++   UINT32 pixels = (a & 0xffffU) | (b << 16);
++   if (coverage != 0xffffffffU) {
++      UINT32 previous;
++      memcpy(&previous,output,sizeof(previous));
++      pixels |= previous & ~coverage;
++   }
++   memcpy(output,&pixels,sizeof(pixels));
++}
++
++static inline void MB8DrawWordPairs(UINT8 *output, UINT32 packed, const UINT32 *pairs, bool flipped)
++{
++   if (!packed)
++      return;
++   if (flipped) {
++      packed = ((packed & 0x0f0f0f0fU) << 4) | ((packed & 0xf0f0f0f0U) >> 4);
++      MB8StoreWordPair(output,pairs[packed & 255],pairs[(packed >> 8) & 255]);
++      MB8StoreWordPair(output + 4,pairs[(packed >> 16) & 255],pairs[packed >> 24]);
++   } else {
++      MB8StoreWordPair(output,pairs[packed >> 24],pairs[(packed >> 16) & 255]);
++      MB8StoreWordPair(output + 4,pairs[(packed >> 8) & 255],pairs[packed & 255]);
++   }
++}
++
++#endif

@@ -1,0 +1,115 @@
+--- a/src/burn/drv/neogeo/mb-neo-deferred.h
++++ b/src/burn/drv/neogeo/mb-neo-deferred.h
+@@ -4,23 +4,28 @@
+ #include <vector>
+ 
+ namespace MBNeo {
+-struct DrawView {
++struct SpriteView {
+     uint8_t *pixels{}, *graphics{}, *sprite{}, *tiles{}, *zoom{};
+     uint32_t *palette{};
+     unsigned spriteMask{}, boardId{};
+-    int screenWidth{}, layers{}, animation{}, bpp{}, pitch{}, sliceStart{}, sliceEnd{};
++    int screenWidth{}, layers{}, animation{}, bpp{}, sliceStart{}, sliceEnd{};
++    bool fastColumns{};
++};
++
++struct DrawView : SpriteView {
++    int pitch{};
+     uint8_t *text{}, *biosText{};
+     int8_t *textTags{}, *biosTags{};
+-    bool useBiosText{}, fastColumns{};
++    bool useBiosText{};
+     int textBankMode{}, minX{}, maxX{};
+     int textBankAddress[40]{}, textBankShift[40]{};
+ };
+ 
+ void beginRasterGeometry(bool);
+ void rasterGeometryChanged(unsigned);
+-void captureSprites(DrawView &);
++void captureSprites(SpriteView &);
+ void captureText(DrawView &);
+-int drawSprites(DrawView &);
++int drawSprites(const SpriteView &);
+ int drawText(DrawView &);
+ 
+ using Present = void (*)(const void *,unsigned,unsigned,size_t,unsigned);
+--- a/src/burn/drv/neogeo/neo_sprite.cpp
++++ b/src/burn/drv/neogeo/neo_sprite.cpp
+@@ -42,7 +42,7 @@
+ static 	UINT16 BankAttrib01, BankAttrib02, BankAttrib03;
+ 
+ 
+-static MBNeo::DrawView view;
++static MBNeo::SpriteView view;
+ #define pBurnDraw (view.pixels)
+ #define NeoGraphicsRAM (view.graphics)
+ #define NeoPalette (view.palette)
+@@ -233,7 +233,7 @@
+ #undef nSliceStart
+ #undef nSliceEnd
+ 
+-void MBNeo::captureSprites(DrawView &draw) {
++void MBNeo::captureSprites(SpriteView &draw) {
+     draw.pixels=pBurnDraw;
+     draw.graphics=NeoGraphicsRAM;
+     draw.palette=NeoPalette;
+@@ -250,14 +250,14 @@
+     draw.boardId=SekReadWord(0x108);
+     draw.fastColumns=MBNeo::active();
+ }
+-int MBNeo::drawSprites(DrawView &draw) {
++int MBNeo::drawSprites(const SpriteView &draw) {
+     view=draw;
+     return drawMapped();
+ }
+ INT32 NeoRenderSprites(void) {
+     MBNeo::flushRaster();
+     MBNeo::wait();
+-    MBNeo::DrawView draw;
++    MBNeo::SpriteView draw;
+     MBNeo::captureSprites(draw);
+     return MBNeo::drawSprites(draw);
+ }
+--- a/src/burn/drv/neogeo/neo-raster-timeline.h
++++ b/src/burn/drv/neogeo/neo-raster-timeline.h
+@@ -4,7 +4,7 @@
+ // writes until the drawing thread returns the slot to the emulator.
+ struct RasterTimeline {
+     struct Slice {
+-        DrawView view;
++        SpriteView view;
+         size_t writes;
+     };
+ 
+@@ -59,6 +59,9 @@
+         if (slices.empty())
+             return;
+         beginRasterGeometry(true);
++#ifdef MB_NEO_TIMELINE_CACHE
++        beginTimelinePalette();
++#endif
+         size_t current = 0;
+         for (auto &slice : slices) {
+             for (; current < slice.writes; ++current) {
+@@ -71,11 +74,19 @@
+                     if (offset >= 0x10000)
+                         rasterGeometryChanged(offset - 0x10000);
+                 } else {
+-                    palette[index - GraphicsWords] = value;
++                    const unsigned color = index - GraphicsWords;
++#ifdef MB_NEO_TIMELINE_CACHE
++                    if (palette[color] != value)
++                        changeTimelinePalette(color >> 4);
++#endif
++                    palette[color] = value;
+                 }
+             }
+             drawSprites(slice.view);
+         }
++#ifdef MB_NEO_TIMELINE_CACHE
++        endTimelinePalette();
++#endif
+         beginRasterGeometry(false);
+     }
+ };

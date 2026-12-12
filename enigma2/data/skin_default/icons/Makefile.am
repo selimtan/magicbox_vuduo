@@ -76,7 +76,8 @@ dist_install_DATA = \
 	pic_frame.png \
 	playlist.png \
 	playlistquit.png \
-	plilogo-fs8.png \
+	magicbox-logo.png \
+	magicbox-logo.svg \
 	pipclock_add.svg \
 	pipclock.svg \
 	pipclock_post.svg \

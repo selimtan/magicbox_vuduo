@@ -39,7 +39,7 @@ def getBuildDateString():
 def getUpdateDateString():
 	try:
 		from glob import glob
-		build = [x.split("-")[-2:-1][0][-8:] for x in open(glob("/var/lib/opkg/info/openpli-bootlogo.control")[0], "r") if x.startswith("Version:")][0]
+		build = [x.split("-")[-2:-1][0][-8:] for x in open(glob("/var/lib/opkg/info/magicbox-bootlogo.control")[0], "r") if x.startswith("Version:")][0]
 		if build.isdigit():
 			return returndate(build)
 	except:

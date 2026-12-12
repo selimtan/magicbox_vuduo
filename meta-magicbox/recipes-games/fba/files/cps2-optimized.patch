@@ -24,63 +24,161 @@
  endif
  
  ifeq ($(platform), sncps3)
-@@ -513,3 +517,4 @@
+@@ -513,3 +517,7 @@
  
  print-%:
  	@echo '$*=$($*)'
 +
++
++# Matching GCC10.3.0 pinned C68K profile; CZ80 is not profiled.
++src/cpu/c68k/c68k.o: CFLAGS += -fno-lto -fprofile-use -Werror=missing-profile -Werror=coverage-mismatch
 --- a/src/burn/drv/capcom/cps_draw.c
 +++ b/src/burn/drv/capcom/cps_draw.c
-@@ -32,8 +32,11 @@
+@@ -32,8 +32,12 @@
  INT32 Scroll2TileMask = 0;
  INT32 Scroll3TileMask = 0;
  
 +#include "magicbox_scroll3_cache.h"
 +#include "magicbox_scroll2_cache.h"
++#include "magicbox_ringtiles.h"
  void DrawFnInit(void)
  {
-+ MBScroll3Reset();MBScroll2Reset();
++ MBScroll3Reset();MBScroll2Reset();MBRingReset();
  }
  
  static INT32 Cps2Scr1Draw(UINT8 *Base, INT32 sx, INT32 sy)
-@@ -184,7 +187,7 @@
+@@ -116,7 +120,7 @@
+    Find = CpsFindGfxRam(nOff, 0x4000);
+    if (Find == NULL)
+       return 1;
+-   Cps2Scr1Draw(Find, nScrX, nScrY);
++   if(!MBRingDraw(1,Find,nScrX,nScrY))Cps2Scr1Draw(Find, nScrX, nScrY);
+    return 0;
+ }
+ 
+@@ -167,7 +171,7 @@
+       nCpsrRowStart = nStart + 16;
+    }
+ 
+-   Cps2rPrepare();
++   if(!MBRingCacheEnabled)Cps2rPrepare();
+    return 0;
+ }
+ 
+@@ -184,7 +188,7 @@
  {
  	if (!CpsrBase)
  		return 1;
 -	Cps2rRender();
-+	if(!MBScroll2Draw(CpsrBase,nCpsrScrX,nCpsrScrY))Cps2rRender();
++	if(!MBRingDraw(2,CpsrBase,nCpsrScrX,nCpsrScrY)){if(MBRingCacheEnabled){Cps2rPrepare();Cps2rRender();}else if(!MBScroll2Draw(CpsrBase,nCpsrScrX,nCpsrScrY))Cps2rRender();}
  	return 0;
  }
  
-@@ -279,7 +282,7 @@
+@@ -279,7 +283,7 @@
     if (!Find)
        return 1;
  
 -   Cps2Scr3Draw(Find, nScrX, nScrY);
-+   if(!MBScroll3Draw(Find,nScrX,nScrY))Cps2Scr3Draw(Find, nScrX, nScrY);
++   if(!MBRingDraw(3,Find,nScrX,nScrY)){if(MBRingCacheEnabled||!MBScroll3Draw(Find,nScrX,nScrY))Cps2Scr3Draw(Find, nScrX, nScrY);}
     return 0;
  }
  
 --- a/src/burn/drv/capcom/cps_run.c
 +++ b/src/burn/drv/capcom/cps_run.c
-@@ -1,3 +1,5 @@
+@@ -1,6 +1,37 @@
++/* Defer only rendering: CPU and sound timing/order stay unchanged.
++   Preserve the video RAM, live register and palette view from display end,
++   then render it while the sound worker executes the completed CPU frame. */
++int MBDeferredDrawEnabled=1;
++static unsigned char mbVideoRam[0x30000],mbVideoReg[0x100],mbVideoPal[0x1800];
++static unsigned int mbVideoColors[0xc00];
 +extern int mbOutputParallel;
 +extern void MBSoundStart(void);
++extern void MBCPS2TaskBatchFrame(void);
  // CPS - Run
  #include "cps.h"
  #include <retro_inline.h>
-@@ -342,7 +344,7 @@
++/* Snapshot every renderer-visible 16 KiB page, including each raster slice
++   and the live palette. Other video RAM cannot be read by CpsDraw. */
++static unsigned MBVideoPageMask(unsigned mask,unsigned address,unsigned length) {
++ address&=0xffffff;
++ if(address<0x900000||address+length>0x930000)return mask;
++ unsigned first=(address-0x900000)>>14,last=(address+length-1-0x900000)>>14;
++ for(unsigned i=first;i<=last;++i)mask|=1U<<i;return mask;
++}
++static void MBVideoCopyRam(void) {
++ unsigned pages=0,slice=0;
++ do {
++  UINT8 *reg=CpsSaveReg[slice];
++  for(unsigned i=2;i<=6;i+=2){unsigned a=BURN_ENDIAN_SWAP_INT16(*((UINT16*)(reg+i)));pages=MBVideoPageMask(pages,(a<<8)&0xffc000,0x4000);}
++  unsigned rows=BURN_ENDIAN_SWAP_INT16(*((UINT16*)(reg+8)));
++  pages=MBVideoPageMask(pages,(rows<<8)&0xfff800,0x800);
++  ++slice;
++ }while(slice<MAX_RASTER&&nRasterline[slice]);
++ unsigned pal=BURN_ENDIAN_SWAP_INT16(*((UINT16*)(CpsReg+0x0a)));
++ pages=MBVideoPageMask(pages,(pal<<8)&0xfffc00,0x1800);
++ for(unsigned i=0;i<12;++i)if(pages&(1U<<i))memcpy(mbVideoRam+(i<<14),CpsRam90+(i<<14),0x4000);
++}
++
+ 
+ // Inputs:
+ UINT8 CpsReset = 0;
+@@ -259,6 +290,7 @@
+ 
+ INT32 Cps2Frame()
+ {
++ MBCPS2TaskBatchFrame();
+ 	INT32 nDisplayEnd, nNext;									// variables to keep track of executed 68K cyles
+ 	INT32 i;
+ 
+@@ -337,15 +369,36 @@
+ //	nDone += SekRun(nCpsCyclesSegment[0] - nDone);
+ 
+ 	SekSetIRQLine(2, SEK_IRQSTATUS_AUTO);				// VBlank
+-	if (!nSkipFrame) CpsDraw();
++ int mbDefer=mbOutputParallel && MBDeferredDrawEnabled && !nSkipFrame;
++ unsigned char mbRecalc=0;
++ if(mbDefer) {
++  if(bCpsUpdatePalEveryFrame)GetPalette(0,6);
++  if(CpsRecalcPal || bCpsUpdatePalEveryFrame)CpsPalUpdate(CpsSavePal);
++  memcpy(mbVideoColors,CpsPal,sizeof(mbVideoColors));
++  MBVideoCopyRam();
++  memcpy(mbVideoReg,CpsReg,sizeof(mbVideoReg));
++  memcpy(mbVideoPal,CpsSavePal,sizeof(mbVideoPal));
++  mbRecalc=0; /* Palette update already occurred at the original display time. */
++  /* Match CpsDraw's visible-to-CPU flag effect before running VBlank. */
++  CpsRecalcPal=0;
++ } else if(!nSkipFrame)CpsDraw();
+ 	SekRun(nCpsCycles - SekTotalCycles());	
  
  	nCpsCyclesExtra = SekTotalCycles() - nCpsCycles;
  
 -	if (!Cps2DisableQSnd) QsndEndFrame();
+-
+-	SekClose();
+-
+-	return 0;
+-}
+-
 +	if (!Cps2DisableQSnd) {if(mbOutputParallel)MBSoundStart();else QsndEndFrame();}
- 
- 	SekClose();
- 
++
++ SekClose();
++ if(mbDefer) {
++  unsigned char *ram=CpsRam90,*reg=CpsReg,*pal=CpsSavePal;
++  unsigned int *colors=CpsPal;
++  unsigned char nextRecalc=CpsRecalcPal;
++  CpsRam90=mbVideoRam;CpsReg=mbVideoReg;CpsSavePal=mbVideoPal;
++  CpsRecalcPal=mbRecalc;CpsPal=mbVideoColors;
++  CpsDraw();
++  CpsRam90=ram;CpsReg=reg;CpsSavePal=pal;CpsRecalcPal=nextRecalc;CpsPal=colors;
++ }
++
++ return 0;
++}
++
 --- a/src/burn/drv/capcom/cpst.c
 +++ b/src/burn/drv/capcom/cpst.c
-@@ -162,3 +162,45 @@
+@@ -162,3 +162,60 @@
    nFun|=nCpstFlip&1;
    return CtvDo2m[nFun]();
  }
@@ -125,6 +223,21 @@
 +  CtvDo2[0x08|((a>>5)&1)]();
 + }
 + nBurnPitch=savedPitch;nCtvTileAdd=savedAdd;pCtvTile=savedTile;pCtvLine=savedLine;CpstPal=savedPal;
++}
++
++/* Paint one un-clipped cache tile through the original CPS pixel routines. */
++void MBRingPaint(int layer,UINT32 raw,UINT16 *destination,unsigned pitch) {
++ UINT16 words[2];memcpy(words,&raw,4);unsigned t=BURN_ENDIAN_SWAP_INT16(words[0]),a=BURN_ENDIAN_SWAP_INT16(words[1]);
++ if(layer==3){if(Xmcota&&t>=0x5800)t-=0x4000;else if(Ssf2t&&t<0x5600)t+=0x4000;}
++ unsigned shift=layer==1?6:layer==2?7:9;
++ unsigned offset=((t<<shift)+nCpsGfxScroll[layer])&nCpsGfxMask;if(offset>=(unsigned)nCpsGfxLen)return;
++ int savedPitch=nBurnPitch,savedAdd=nCtvTileAdd;UINT8 *tile=pCtvTile,*line=pCtvLine;UINT32 *pal=CpstPal;
++ unsigned size=layer==1?8:layer==2?16:32;
++ nBurnPitch=pitch*2;nCtvTileAdd=layer==3?16:8;pCtvTile=CpsGfx+offset;
++ if(a&0x40){pCtvTile+=(size-1)*nCtvTileAdd;nCtvTileAdd=-nCtvTileAdd;}
++ pCtvLine=(UINT8*)destination;CpstPal=CpsPal+((layer*0x20|(a&31))<<4);
++ CtvDo2[(layer==1?0:layer==2?0x08:0x18)|((a>>5)&1)]();
++ nBurnPitch=savedPitch;nCtvTileAdd=savedAdd;pCtvTile=tile;pCtvLine=line;CpstPal=pal;
 +}
 --- /dev/null
 +++ b/src/burn/drv/capcom/magicbox_pairpalette.h
@@ -203,6 +316,199 @@
 + void wait(){std::unique_lock<std::mutex> lock(mutex);changed.wait(lock,[&]{return !task&&!working;});}
 +};
 +static MBSoundWorker& MBWorker(){static MBSoundWorker value;return value;}
+--- /dev/null
++++ b/src/burn/drv/capcom/magicbox_ringtiles.h
+@@ -0,0 +1,190 @@
++/* Exact RGB565 tile reuse. Opacity is tracked separately from RGB colors:
++   palette changes never turn a transparent pixel into a visible one. */
++#ifndef MAGICBOX_RINGTILES_H
++#define MAGICBOX_RINGTILES_H
++#include <stdint.h>
++#include <string.h>
++#include <stdio.h>
++int MBRingCacheEnabled=1;
++int MBIndexedLayersEnabled=1;
++static int mbIndexedDriver=-1;
++static uint32_t mbIndexPalette[0xc00];static int mbIndexPaletteReady;
++static uint16_t mbIndexPairCodes[512*256/2];
++static uint32_t mbIndexPairRGB[32*256];
++typedef struct {uint32_t raw,generation,seenRaw;uint8_t valid,opaque,seen;} MBRingKey;
++typedef struct {
++ unsigned width,height,size,cols,rows;
++ uint16_t *rgb,*counts,*indices,*todo;uint8_t *alpha,*dirty;uint32_t *spans;MBRingKey *keys;
++ uintptr_t gfx,map;unsigned gfxlen,gfxmask,offset;int ssf2t,xmcota,valid,indexed,direct;
++ uint32_t palette[512],generation[32];unsigned total,changed,paint,stable,budget,partial,spanCursor;
++} MBRing;
++#define MB_RING_STORAGE(N,W,H,S) \
++ static uint16_t N##rgb[(W)*(H)],N##counts[H],N##indices[(W)*(H)],N##todo[((W)/(S))*((H)/(S))]; \
++ static uint8_t N##alpha[(W)*(H)],N##dirty[H]; \
++ static uint32_t N##spans[(H)*((W)/2)]; \
++ static MBRingKey N##keys[((W)/(S))*((H)/(S))]; \
++ static MBRing N={W,H,S,(W)/(S),(H)/(S),N##rgb,N##counts,N##indices,N##todo,N##alpha,N##dirty,N##spans,N##keys}
++MB_RING_STORAGE(mbr1,512,256,8);
++MB_RING_STORAGE(mbr2,1024,256,16);
++MB_RING_STORAGE(mbr3,512,256,32);
++#undef MB_RING_STORAGE
++extern void MBRingPaint(int layer,uint32_t raw,uint16_t *destination,unsigned pitch);
++static void MBRingReset(void){mbr1.valid=mbr2.valid=mbr3.valid=0;mbIndexedDriver=-1;}
++static unsigned MBRingAddress(unsigned layer,unsigned x,unsigned y) {
++ if(layer==1)return (((y&0x20)<<8)|((x&63)<<7)|((y&31)<<2))&0x3fff;
++ if(layer==2)return ((y&0x30)<<8)|((x&63)<<6)|((y&15)<<2);
++ return (((y&0x38)<<8)|((x&63)<<5)|((y&7)<<2))&0x3fff;
++}
++static void MBRingRow(MBRing *r,unsigned y) {
++ unsigned count=0,x=0;uint8_t *a=r->alpha+y*r->width;
++ uint32_t *sp=r->spans+y*(r->width/2);
++ while(x<r->width) {
++  while(x<r->width&&!a[x])++x;unsigned start=x;
++  while(x<r->width&&a[x])++x;
++  if(x>start)sp[count++]=(start<<16)|(x-start);
++ }
++ r->counts[y]=count;r->dirty[y]=0;
++}
++/* Keep palette indices as immutable geometry, and an RGB surface for fast
++   span copies. Palette changes remap cached indices without decoding tiles. */
++static void MBIndexRemap(MBRing *r,unsigned px,unsigned py) {
++ for(unsigned y=0;y<r->size;++y){
++  const uint16_t *source=r->indices+(py+y)*r->width+px;uint16_t *dest=r->rgb+(py+y)*r->width+px;
++  for(unsigned x=0;x<r->size;x+=2){uint32_t code;memcpy(&code,source+x,4);
++   uint32_t color=(r->palette[code&511]&65535U)|(r->palette[(code>>16)&511]<<16);memcpy(dest+x,&color,4);}
++ }
++}
++static void MBIndexColors(MBRing *r,unsigned bank) {
++ const uint32_t *pal=r->palette+bank*16;uint32_t *pairs=mbIndexPairRGB+bank*256;
++ for(unsigned a=0;a<16;++a)for(unsigned b=0;b<16;++b)pairs[a*16+b]=(pal[a]&65535U)|(pal[b]<<16);
++}
++static void MBRingComposeSegment(MBRing *r,uint16_t *out,unsigned y,unsigned first,unsigned count) {
++ if(r->dirty[y])MBRingRow(r,y);
++ const uint32_t *sp=r->spans+y*(r->width/2);
++ for(unsigned i=0;i<r->counts[y];++i) {
++  unsigned start=sp[i]>>16,end=start+(sp[i]&65535);
++  if(start<first)start=first;if(end>first+count)end=first+count;
++  if(start<end){
++   uint16_t *dest=out+start-first;const uint16_t *source=r->rgb+y*r->width+start;unsigned n=end-start;
++   if(!r->direct)memcpy(dest,source,n*2);
++   else {
++    source=r->indices+y*r->width+start;unsigned offset=(unsigned)(source-r->indices);
++    if(offset&1){*dest++=(uint16_t)r->palette[*source++];++offset;--n;}
++    const uint16_t *codes=mbIndexPairCodes+(offset>>1);
++    for(;n>=2;n-=2,source+=2,dest+=2){uint32_t colors=mbIndexPairRGB[*codes++];memcpy(dest,&colors,4);}
++    if(n)*dest=(uint16_t)r->palette[*source];
++   }
++  }
++ }
++}
++static void MBRingTile(MBRing *r,unsigned layer,const uint8_t *map,unsigned wx,unsigned wy,int pass) {
++ unsigned col=wx&(r->cols-1),row=wy&(r->rows-1),key=row*r->cols+col;
++ uint32_t raw;memcpy(&raw,map+MBRingAddress(layer,wx&63,wy&63),4);
++ uint16_t attr;memcpy(&attr,map+MBRingAddress(layer,wx&63,wy&63)+2,2);
++ unsigned bank=BURN_ENDIAN_SWAP_INT16(attr)&31;
++ MBRingKey *k=r->keys+key;int changed=!k->valid||k->raw!=raw;
++ if(!pass) {
++  ++r->total;if(!k->seen||k->seenRaw!=raw)++r->changed;
++  k->seenRaw=raw;k->seen=1;
++  if(changed || (!r->direct&&k->opaque&&k->generation!=r->generation[bank])) {
++   if(r->paint<r->cols*r->rows)r->todo[r->paint]=(uint16_t)(((wy&63)<<6)|(wx&63));++r->paint;
++  }
++  return;
++ }
++ if(!changed&&(r->direct||k->generation==r->generation[bank]))return;
++ if(!changed&&!k->opaque){k->generation=r->generation[bank];return;}
++ /* Populate only a bounded amount of cache per frame. Until all needed
++    tiles are ready, draw the complete frame through the original painter. */
++ unsigned pixels=r->size*r->size;
++ if(changed&&r->budget<pixels){r->partial=1;return;}if(changed)r->budget-=pixels;
++ unsigned px=col*r->size,py=row*r->size;
++ const uint32_t *pal=r->palette+bank*16;uint16_t clear=0;
++ if(r->indexed) {
++  if(changed){
++   if(!mbIndexPaletteReady){for(unsigned i=0;i<0xc00;++i)mbIndexPalette[i]=i&511;mbIndexPaletteReady=1;fprintf(stderr,"HYBRID_INDEX_CACHE_READY driver=%s\n",BurnDrvGetTextA(DRV_NAME));}
++   for(unsigned y=0;y<r->size;++y)memset(r->indices+(py+y)*r->width+px,0,r->size*2);
++   uint32_t *real=CpsPal;CpsPal=mbIndexPalette;MBRingPaint(layer,raw,r->indices+py*r->width+px,r->width);CpsPal=real;
++   if(r->direct)for(unsigned y=0;y<r->size;++y){const uint16_t *pixels=r->indices+(py+y)*r->width+px;uint16_t *codes=mbIndexPairCodes+((py+y)*r->width+px)/2;
++    for(unsigned x=0;x<r->size;x+=2)codes[x/2]=(uint16_t)((pixels[x]<<4)|(pixels[x+1]&15));}
++  }
++  if(!r->direct)MBIndexRemap(r,px,py);
++ }else {
++  if(changed) {
++   for(;;++clear){unsigned i;for(i=0;i<16;++i)if((uint16_t)pal[i]==clear)break;if(i==16)break;}
++   for(unsigned y=0;y<r->size;++y)for(unsigned x=0;x<r->size;++x)r->rgb[(py+y)*r->width+px+x]=clear;
++  }
++  MBRingPaint(layer,raw,r->rgb+py*r->width+px,r->width);
++ }
++ if(changed) {
++  unsigned opaque=0;
++  for(unsigned y=0;y<r->size;++y) {
++   for(unsigned x=0;x<r->size;++x){unsigned a=r->indexed?((r->indices[(py+y)*r->width+px+x]&15)!=0):(r->rgb[(py+y)*r->width+px+x]!=clear);r->alpha[(py+y)*r->width+px+x]=a;opaque|=a;}
++   r->dirty[py+y]=1;
++  }
++  k->opaque=opaque;k->raw=raw;k->valid=1;
++ }
++ k->generation=r->generation[bank];
++}
++static int MBRingDraw(unsigned layer,const uint8_t *map,int sx,int sy) {
++ if(!MBRingCacheEnabled||!map||!CpsGfx||!CpsPal||!pBurnDraw||nBurnBpp!=2||nBurnPitch!=768||nStartline<0||nEndline>224||nEndline<=nStartline)return 0;
++ MBRing *r=layer==1?&mbr1:layer==2?&mbr2:&mbr3;
++ const uint32_t *palette=CpsPal+layer*0x200;
++ if(mbIndexedDriver<0){const char *name=BurnDrvGetTextA(DRV_NAME);mbIndexedDriver=name&&!strncmp(name,"gigawing",8);}
++ int indexed=MBIndexedLayersEnabled&&mbIndexedDriver;
++ unsigned palChanged=0;int same=r->valid&&r->indexed==indexed&&r->gfx==(uintptr_t)CpsGfx&&r->map==(uintptr_t)map&&r->gfxlen==(unsigned)nCpsGfxLen&&r->gfxmask==(unsigned)nCpsGfxMask&&r->offset==nCpsGfxScroll[layer]&&r->ssf2t==Ssf2t&&r->xmcota==Xmcota;
++ if(!same) {
++  r->indexed=indexed;r->direct=indexed&&layer==3;
++  memset(r->keys,0,r->cols*r->rows*sizeof(*r->keys));memset(r->alpha,0,r->width*r->height);memset(r->dirty,1,r->height);
++  r->gfx=(uintptr_t)CpsGfx;r->map=(uintptr_t)map;r->gfxlen=nCpsGfxLen;r->gfxmask=nCpsGfxMask;r->offset=nCpsGfxScroll[layer];r->ssf2t=Ssf2t;r->xmcota=Xmcota;
++  memcpy(r->palette,palette,sizeof(r->palette));if(r->direct)for(unsigned i=0;i<32;++i)MBIndexColors(r,i);for(unsigned i=0;i<32;++i)r->generation[i]=1;r->valid=1;r->stable=0;
++ } else {
++  for(unsigned i=0;i<32;++i)if(memcmp(r->palette+i*16,palette+i*16,64)){
++   ++palChanged;memcpy(r->palette+i*16,palette+i*16,64);if(r->direct)MBIndexColors(r,i);if(++r->generation[i]==0){r->generation[i]=1;memset(r->keys,0,r->cols*r->rows*sizeof(*r->keys));}
++  }
++ }
++ r->total=r->changed=r->paint=0;r->budget=1024;r->partial=0;
++ if(layer==2&&CpsrRows) {
++  /* A row-scroll strip may use any of the 64 tile columns. Mark just those
++     actually sampled by this frame's scanlines, preserving every shift. */
++  uint64_t needed[16]={0};unsigned world[16]={0};
++  for(int y=nStartline;y<nEndline;++y) {
++   unsigned wy=((unsigned)(sy+y)>>4)&63,local=wy&15;
++   unsigned shift=BURN_ENDIAN_SWAP_INT16(CpsrRows[(nCpsrRowStart+y)&1023]);
++   unsigned x=((unsigned)sx+shift)&1023,first=x>>4,count=((x&15)+384+15)>>4;
++   uint64_t bits=(UINT64_C(1)<<count)-1;
++   needed[local]|=(bits<<first)|(first?bits>>(64-first):0);world[local]=wy;
++  }
++  for(unsigned y=0;y<16;++y)for(unsigned x=0;x<64;++x)if(needed[y]&(UINT64_C(1)<<x))MBRingTile(r,layer,map,x,world[y],0);
++ } else {
++  unsigned firstx=((unsigned)sx/r->size)&63,lastx=(((unsigned)sx+383)/r->size)&63;
++  unsigned firsty=((unsigned)(sy+nStartline)/r->size)&63;
++  unsigned nx=(((unsigned)sx&(r->size-1))+384+r->size-1)/r->size;
++  unsigned ny=(((unsigned)(sy+nStartline)&(r->size-1))+(nEndline-nStartline)+r->size-1)/r->size;
++  (void)lastx;
++  for(unsigned y=0;y<ny;++y)for(unsigned x=0;x<nx;++x)MBRingTile(r,layer,map,(firstx+x)&63,(firsty+y)&63,0);
++ }
++  if(r->changed>r->total/32 || (!r->indexed&&palChanged>2))r->stable=0;else if(r->stable<3)++r->stable;
++  /* Highly animated tilemaps are cheaper through the original unrolled
++     painter. Never omit a frame; cache only when reuse amortises the cost. */
++  if(r->paint>r->total/3 && (r->stable<2 || (!r->indexed&&palChanged>8)))return 0;
++ /* The first walk records only invalid or recolored tiles. Revisit that
++    bounded list instead of rereading every visible tile a second time. */
++ if(r->paint>r->cols*r->rows)return 0;
++ for(unsigned i=0;i<r->paint;++i){unsigned xy=r->todo[i];MBRingTile(r,layer,map,xy&63,xy>>6,1);}
++
++ if(r->partial) {
++  unsigned done=0;
++  for(unsigned n=0;n<r->height&&done<32;++n){unsigned y=(r->spanCursor++)&(r->height-1);if(r->dirty[y]){MBRingRow(r,y);++done;}}
++  return 0;
++ }
++ for(int y=nStartline;y<nEndline;++y) {
++  unsigned shift=layer==2&&CpsrRows?BURN_ENDIAN_SWAP_INT16(CpsrRows[(nCpsrRowStart+y)&1023]):0;
++  unsigned first=((unsigned)sx+shift)&(r->width-1),cy=(unsigned)(sy+y)&(r->height-1),count=384;
++  if(count>r->width-first)count=r->width-first;
++  uint16_t *out=(uint16_t*)(pBurnDraw+y*nBurnPitch);
++  MBRingComposeSegment(r,out,cy,first,count);
++  if(count<384)MBRingComposeSegment(r,out+count,cy,0,384-count);
++ }
++ return 1;
++}
++#endif
 --- /dev/null
 +++ b/src/burn/drv/capcom/magicbox_scroll2_cache.h
 @@ -0,0 +1,84 @@
@@ -5022,7 +5328,7 @@
 +		PC += READSX_IMM_16();												\
 +		ADJUST_PC()															\
 +		SET_PC(PC)															\
-+		MBTaskPoll(CPU,PC,Opcode);\
++		MBTaskPoll(CPU,PC,Opcode);if(Opcode==0x51cf&&((PC-CPU->BasePC)&0xffffffU)==0x570c2U)MBGigaMove(CPU,PC,Opcode);\
 +		RET(10)																\
 +	}																		\
 +	PC += 2;																\
@@ -5103,7 +5409,7 @@
 +{																			\
 +	if (COND_##cond())														\
 +	{																		\
-+		PC += MAKE_INT_8(Opcode);											\
++		PC += MAKE_INT_8(Opcode); MBRamWait(CPU,PC,Opcode); if(Opcode==0x66cc&&((PC-CPU->BasePC)&0xffffffU)==0x588U)MBGigaScheduler(CPU,PC,Opcode);											\
 +		RET(10)																\
 +	}																		\
 +	RET(8)																	\
@@ -5804,10 +6110,11 @@
 +}
 --- /dev/null
 +++ b/src/cpu/c68k/magicbox_fastmem.h
-@@ -0,0 +1,38 @@
+@@ -0,0 +1,39 @@
 +#ifndef MAGICBOX_C68K_FASTMEM_H
 +#define MAGICBOX_C68K_FASTMEM_H
 +#include <stdint.h>
++#include <string.h>
 +static inline unsigned char MBRead8(c68k_struc *cpu,unsigned address,int fetch) {
 + address&=0xffffff;
 + unsigned char **map=fetch?cpu->FastFetchMap:cpu->FastReadMap;
@@ -5822,7 +6129,7 @@
 + unsigned char **map=fetch?cpu->FastFetchMap:cpu->FastReadMap;
 + if(map) {
 +  unsigned char *base=map[address>>10];
-+  if((uintptr_t)base>=10) {base+=address&1023;return base[0]|((unsigned)base[1]<<8);}
++  if((uintptr_t)base>=10) {base+=address&1023;if(!((uintptr_t)base&1)){unsigned short word;memcpy(&word,__builtin_assume_aligned(base,2),2);return word;}return base[0]|((unsigned)base[1]<<8);}
 + }
 + return fetch?cpu->Read_Word_PC_Relative(address):cpu->Read_Word(address);
 +}
@@ -5838,14 +6145,14 @@
 + address&=0xffffff;
 + if(cpu->FastWriteMap) {
 +  unsigned char *base=cpu->FastWriteMap[address>>10];
-+  if((uintptr_t)base>=10){base+=address&1023;base[0]=data;base[1]=data>>8;return;}
++  if((uintptr_t)base>=10){base+=address&1023;if(!((uintptr_t)base&1)){memcpy(__builtin_assume_aligned(base,2),&data,2);return;}base[0]=data;base[1]=data>>8;return;}
 + }
 + cpu->Write_Word(address,data);
 +}
 +#endif
 --- /dev/null
 +++ b/src/cpu/c68k/magicbox_taskpoll.h
-@@ -0,0 +1,56 @@
+@@ -0,0 +1,199 @@
 +/* Private exact batching of the CPS scheduler's side-effect-free task scan. */
 +#ifndef MAGICBOX_C68K_TASKPOLL_H
 +#define MAGICBOX_C68K_TASKPOLL_H
@@ -5860,7 +6167,7 @@
 + if((uintptr_t)base<4096||base!=cpu->FastWriteMap[page])return 0;
 + *value=base[(address^1)&1023];return 1;
 +}
-+static void MBTaskPoll(c68k_struc *CPU,unsigned pc,unsigned opcode){
++static void MBTaskPollCPS1(c68k_struc *CPU,unsigned pc,unsigned opcode){
 + if(!MBTaskPollEnabled||opcode!=0x51c8||CPU->IRQLine||CPU->HaltState||CPU->Dbg_CallBack)return;
 + if(((pc-CPU->BasePC)&0xffffff)!=0x1162||!CPU->FastFetchMap)return;
 + /* A completed iteration has executed MOVE #$2000,SR. Preserve even the
@@ -5901,10 +6208,153 @@
 + CPU->D[1]=(CPU->D[1]&0xffffff00U)|last;
 + CPU->ICount-=done*94;MBTaskPollCycles+=(unsigned long long)done*94;
 +}
++/* Exact batching of the CPS2 task scheduler's continuing, read-only scan.
++   Every virtual instruction cycle is charged, final/partial iterations still
++   execute in the interpreter. RAM, opcode and IRQ guards reject other paths. */
++int MBCPS2TaskBatchEnabled=1;
++static struct {unsigned pc;uintptr_t fetch;int displacement;unsigned cycles,stride,valid;} mbTaskSignature;
++static unsigned mbGigaSchedulerValid;static uintptr_t mbGigaSchedulerFetch;
++static unsigned mbGigaMoveValid;static uintptr_t mbGigaMoveFetch;
++void MBCPS2TaskBatchFrame(void){mbGigaMoveValid=0;mbTaskSignature.valid=0;mbGigaSchedulerValid=0;}
++
++static unsigned MBPollWord(c68k_struc *cpu,unsigned address) {
++ unsigned char *base=cpu->FastFetchMap[(address&0xffffff)>>10];unsigned short value;
++ if((uintptr_t)base<4096)return 0xffff;
++ memcpy(&value,base+(address&1023),2);return value;
++}
++static void MBTaskPoll(c68k_struc *CPU,unsigned pc,unsigned opcode) {
++ if(!MBTaskPollEnabled||opcode!=0x51c8||CPU->IRQLine||CPU->HaltState||CPU->Dbg_CallBack)return;
++ if(!MBCPS2TaskBatchEnabled){MBTaskPollCPS1(CPU,pc,opcode);return;}
++ unsigned start=(pc-CPU->BasePC)&0xffffff;
++ if(start==0x1162){MBTaskPollCPS1(CPU,pc,opcode);return;}
++ if(start>=0x400000||!CPU->FastFetchMap||!CPU->FastReadMap||!CPU->FastWriteMap)return;
++ if(CPU->flag_S!=C68K_SR_S||CPU->flag_I||CPU->flag_Z!=4||
++    CPU->flag_C!=(0x2000U<<C68K_SR_C_SFT)||CPU->flag_V!=(0x2000U<<(C68K_SR_V_SFT-1))||
++    CPU->flag_N!=(0x2000U<<(C68K_SR_N_SFT-3))||CPU->flag_X!=(0x2000U<<(C68K_SR_X_SFT-4)))return;
++ const unsigned remaining=CPU->D[0]&65535;if(!remaining||remaining>15)return;
++ /* Only a pure RAM byte may be looked ahead. Reject active tasks before
++    decoding; their ordinary interpreter path must incur minimal overhead. */
++ unsigned nextByte;if(!MBPollByte(CPU,CPU->A[0],&nextByte)||nextByte>=4||CPU->ICount<104)return;
++ if((start&1023)>980||(uintptr_t)CPU->FastWriteMap[start>>10]>=4096)return;
++ uintptr_t fetch=(uintptr_t)CPU->FastFetchMap[start>>10];
++ unsigned cycles,stride;int displacement;
++ if(mbTaskSignature.valid&&mbTaskSignature.pc==start&&mbTaskSignature.fetch==fetch){
++  cycles=mbTaskSignature.cycles;stride=mbTaskSignature.stride;displacement=mbTaskSignature.displacement;
++ }else {
++ unsigned at=start;
++ #define MB_WORD(W) do{if(MBPollWord(CPU,at)!=(unsigned)(W))return;at+=2;}while(0)
++ MB_WORD(0x46fc);unsigned sr=MBPollWord(CPU,at);at+=2;if(sr!=0x2600&&sr!=0x2300)return;
++ cycles=98;
++ if(MBPollWord(CPU,at)==0x0c81){at+=2;MB_WORD(0x1972);MB_WORD(0x0121);cycles+=12;}
++ MB_WORD(0x4a2d);displacement=(short)MBPollWord(CPU,at);at+=2;
++ unsigned branch=MBPollWord(CPU,at);at+=2;if((branch&0xff00)!=0x6600||!(branch&255))return;
++ unsigned move=MBPollWord(CPU,at);at+=2;
++ if(move==0x1228){MB_WORD(0);cycles+=4;}else if(move!=0x1210)return;
++ MB_WORD(0x0c01);MB_WORD(0x0004);
++ unsigned bcc=MBPollWord(CPU,at);at+=2;
++ if(bcc==0x6400){MB_WORD(0x0010);}else if((bcc&0xff00)==0x6400&&(bcc&255)){cycles-=4;}else return;
++ MB_WORD(0x46fc);MB_WORD(0x2000);MB_WORD(0x41e8);
++ stride=MBPollWord(CPU,at);at+=2;if(stride!=16&&stride!=32)return;
++ MB_WORD(0x51c8);if((short)MBPollWord(CPU,at)!=(int)start-(int)at)return;
++ #undef MB_WORD
++
++  /* CPU code is in read-only mapped ROM. Reset at every frame before cheats
++     or saved-state execution can use a changed opcode stream. */
++  mbTaskSignature.pc=start;mbTaskSignature.fetch=fetch;mbTaskSignature.cycles=cycles;
++  mbTaskSignature.stride=stride;mbTaskSignature.displacement=displacement;mbTaskSignature.valid=1;
++ }
++ unsigned flag;if(!MBPollByte(CPU,CPU->A[5]+displacement,&flag)||flag)return;
++ if(CPU->ICount<(int)(10+cycles))return;
++ unsigned count=(CPU->ICount-10)/cycles;if(count>remaining)count=remaining;
++ unsigned done=0,last=0;
++ for(;done<count;++done){unsigned value;if(!MBPollByte(CPU,CPU->A[0]+done*stride,&value)||value>=4)break;last=value;}
++ if(!done)return;
++ CPU->A[0]+=done*stride;CPU->D[0]=(CPU->D[0]&0xffff0000U)|((remaining-done)&65535);
++ CPU->D[1]=(CPU->D[1]&0xffffff00U)|last;
++ CPU->ICount-=done*cycles;MBTaskPollCycles+=(unsigned long long)done*cycles;
++}
++/* The two-instruction RAM comparison wait is pure and IRQ-bounded. Keep
++   exact private CCR fields and charge all 22 cycles per continuing turn. */
++static void MBRamWait(c68k_struc *CPU,unsigned pc,unsigned opcode) {
++ if(!MBTaskPollEnabled||!MBCPS2TaskBatchEnabled||opcode!=0x66fa||CPU->IRQLine||CPU->HaltState||CPU->Dbg_CallBack||!CPU->FastFetchMap)return;
++ unsigned start=(pc-CPU->BasePC)&0xffffff;
++ if(start>=0x400000||MBPollWord(CPU,start)!=0xb02d||MBPollWord(CPU,start+4)!=0x66fa)return;
++ int displacement=(short)MBPollWord(CPU,start+2);unsigned src;
++ if(!MBPollByte(CPU,CPU->A[5]+displacement,&src))return;
++ unsigned dst=CPU->D[0]&255,res=dst-src;
++ if(!(res&255)||CPU->flag_C!=res||CPU->flag_N!=res||CPU->flag_Z!=(res&255)||CPU->flag_V!=((src^dst)&(res^dst)))return;
++ if(CPU->ICount<32)return;
++ unsigned cycles=((CPU->ICount-10)/22)*22;CPU->ICount-=cycles;MBTaskPollCycles+=cycles;
++}
++
++static unsigned long long mbGigaSchedulerCycles;
++static unsigned char *MBGigaRAMWord(c68k_struc *cpu,unsigned address){
++ address&=0xffffffU;if((address&0xff0000U)!=0xff0000U||(address&1)||!cpu->FastReadMap||!cpu->FastWriteMap)return 0;
++ unsigned char *r=cpu->FastReadMap[address>>10];if((uintptr_t)r<4096||r!=cpu->FastWriteMap[address>>10])return 0;
++ return r+(address&1023);
++}
++static void MBGigaScheduler(c68k_struc *cpu,unsigned pc,unsigned opcode){
++ if(!MBTaskPollEnabled||!MBCPS2TaskBatchEnabled||opcode!=0x66cc||cpu->IRQLine||cpu->HaltState||cpu->Dbg_CallBack||!cpu->FastFetchMap||!cpu->FastWriteMap)return;
++ if(((pc-cpu->BasePC)&0xffffffU)!=0x588U||(uintptr_t)cpu->FastWriteMap[0x588>>10]>=4096)return;
++ uintptr_t fetch=(uintptr_t)cpu->FastFetchMap[0x588>>10];if(fetch<4096)return;
++ if(!mbGigaSchedulerValid||mbGigaSchedulerFetch!=fetch){
++  static const unsigned short signature[]={0x0c81,0x1972,0x1027,0x49ed,0xe9d6,0x3200,0xd241,0xd8c1,0x4a54,0x6a12,0x0814,0x0006,0x660c,0x41fa,0x0090,0x4e71,0x2070,0x0000,0x4e90,0x506d,0xe9d4,0x302d,0xe9d4,0x0c40,0x0298,0x66cc};
++  for(unsigned i=0;i<sizeof(signature)/sizeof(signature[0]);++i)if(MBPollWord(cpu,0x588+i*2)!=signature[i])return;
++  mbGigaSchedulerFetch=fetch;mbGigaSchedulerValid=1;
++ }
++ unsigned counter=cpu->D[0]&65535U;if((counter&7)||counter>=0x290||cpu->ICount<110)return;
++ unsigned char *memory=MBGigaRAMWord(cpu,cpu->A[5]+(int)(short)0xe9d4);if(!memory)return;
++ unsigned short value;memcpy(&value,memory,2);if(value!=counter)return;
++ unsigned maximum=(cpu->ICount-10)/100,limit=(0x290-counter)/8;if(maximum>limit)maximum=limit;
++ unsigned done=0,last=counter;
++ for(;done<maximum;++done){
++  unsigned at=counter+done*8;unsigned char *flag=MBGigaRAMWord(cpu,cpu->A[5]+(int)(short)0xe9d6+at*2);if(!flag)break;
++  unsigned short word;memcpy(&word,flag,2);if(word&0x8000)break;last=at;
++ }
++ if(!done)return;
++ unsigned final=counter+done*8,res=final-0x298U;value=(unsigned short)final;memcpy(memory,&value,2);
++ cpu->D[0]=(cpu->D[0]&0xffff0000U)|final;cpu->D[1]=(cpu->D[1]&0xffff0000U)|(last*2);
++ cpu->A[4]=cpu->A[5]+(int)(short)0xe9d6+last*2;
++ cpu->flag_V=((0x298U^final)&(res^final))>>8;cpu->flag_N=cpu->flag_C=res>>8;cpu->flag_Z=res&65535U;cpu->flag_X=final>>8;
++ cpu->ICount-=done*100;mbGigaSchedulerCycles+=(unsigned long long)done*100;MBTaskPollCycles+=(unsigned long long)done*100;
++}
++
++/* Batch only the zero-bit side of Giga Wing's immutable movement loop.
++   Keep every virtual cycle and all private interpreter register/flag bits. */
++static int MBGigaMoveData(c68k_struc *cpu,unsigned address,unsigned short *word){
++ if(address>=0x400000U||(address&1)||!cpu->FastReadMap||!cpu->FastWriteMap)return 0;
++ unsigned char *p=cpu->FastReadMap[address>>10];
++ if((uintptr_t)p<4096||(uintptr_t)cpu->FastWriteMap[address>>10]>=4096)return 0;
++ memcpy(word,p+(address&1023),2);return 1;
++}
++static void MBGigaMove(c68k_struc *cpu,unsigned pc,unsigned opcode){
++ if(opcode!=0x51cf||((pc-cpu->BasePC)&0xffffffU)!=0x570c2U||!MBTaskPollEnabled||!MBCPS2TaskBatchEnabled||cpu->IRQLine||cpu->HaltState||cpu->Dbg_CallBack||!cpu->FastFetchMap||!cpu->FastWriteMap)return;
++ uintptr_t fetch=(uintptr_t)cpu->FastFetchMap[0x570c2>>10];
++ if(fetch<4096||(uintptr_t)cpu->FastWriteMap[0x570c2>>10]>=4096)return;
++ if(!mbGigaMoveValid||mbGigaMoveFetch!=fetch){
++  static const unsigned short signature[]={0x361a,0x0f06,0x6700,0x0018,0x302e,0x000a,0x322e,0x000e,0x3416,0x4ebb,0x3014,0xd1ae,0x000a,0xd3ae,0x000e,0x51cf,0xffe0};
++  for(unsigned i=0;i<sizeof(signature)/sizeof(signature[0]);++i)if(MBPollWord(cpu,0x570c2+i*2)!=signature[i])return;
++  mbGigaMoveValid=1;mbGigaMoveFetch=fetch;
++ }
++ unsigned remaining=cpu->D[7]&65535U;
++ if(!remaining||remaining>15||cpu->ICount<44||cpu->A[2]!=0x570eaU+2*(15-remaining))return;
++ unsigned maximum=(cpu->ICount-10)/34;if(maximum>remaining)maximum=remaining;
++ unsigned done=0;unsigned short data=0;
++ for(;done<maximum;++done){
++  if(cpu->D[6]&(1U<<(remaining-done)))break;
++  if(!MBGigaMoveData(cpu,cpu->A[2]+done*2,&data))break;
++ }
++ if(!done)return;
++ cpu->A[2]+=done*2;cpu->D[3]=(cpu->D[3]&0xffff0000U)|data;
++ cpu->D[7]=(cpu->D[7]&0xffff0000U)|(remaining-done);
++ cpu->flag_N=data>>8;cpu->flag_C=cpu->flag_V=cpu->flag_Z=0;
++ cpu->ICount-=done*34;MBTaskPollCycles+=(unsigned long long)done*34;
++}
++
 +#endif
 --- /dev/null
 +++ b/src/cpu/cz80/cz80.c
-@@ -0,0 +1,461 @@
+@@ -0,0 +1,504 @@
 +/******************************************************************************
 + *
 + * CZ80 (Z80 CPU emulator) version 0.9
@@ -5931,6 +6381,44 @@
 +#define INT32	signed int
 +
 +#include "cz80.h"
++
++
++/* Exact fixed-point batching of the QSound driver's zero-counter poll.
++   Skip only full iterations with unchanged registers/RAM and no pending IRQ.
++   Every virtual cycle remains charged; partial iterations use the decoder. */
++int MBZ80CounterWaitEnabled=1;
++unsigned long long MBZ80CounterWaitCycles=0;
++static int mbCounterReported;
++static int mbCounterShape(cz80_struc *cpu,unsigned pc,unsigned blocks) {
++ if(blocks<2||blocks>3||!cpu->Fetch[1]||cpu->Fetch[1]!=cpu->FetchData[1]||cpu->Write[1])return 0;
++ const unsigned char *code=cpu->Fetch[1]+pc;
++ for(unsigned b=0;b+1<blocks;++b){const unsigned char *q=code+b*11;
++  if(q[0]!=0x21||q[1]!=(b?3:1)||q[2]!=0xf0||q[3]!=0x7e||q[4]!=0xb7||q[5]!=0x28||q[6]!=4||q[7]!=0x35||q[8]!=0xcd)return 0;
++ }
++ const unsigned char *q=code+(blocks-1)*11;unsigned length=(blocks-1)*11+7;
++ return q[0]==0x21&&q[1]==2&&q[2]==0xf0&&q[3]==0x7e&&q[4]==0xb7&&q[5]==0x28&&q[6]==(unsigned char)(-length);
++}
++/* Only the hint is cached. Actual batching rechecks the complete opcode
++   shape, direct RAM and IRQ/register fixed point on every use. */
++static cz80_struc *mbCounterHintCPU;
++static unsigned char *mbCounterHintFetch,*mbCounterHintData,*mbCounterHintWrite;
++static unsigned mbCounterHintPC,mbCounterHintBlocks;
++static unsigned mbFindCounter(cz80_struc *cpu,unsigned *blocks) {
++ if(mbCounterHintCPU!=cpu||mbCounterHintFetch!=cpu->Fetch[1]||mbCounterHintData!=cpu->FetchData[1]||mbCounterHintWrite!=cpu->Write[1]) {
++  mbCounterHintCPU=cpu;mbCounterHintFetch=cpu->Fetch[1];mbCounterHintData=cpu->FetchData[1];mbCounterHintWrite=cpu->Write[1];mbCounterHintPC=0x10000;mbCounterHintBlocks=0;
++  if(mbCounterShape(cpu,0x017d,3)){mbCounterHintPC=0x017d;mbCounterHintBlocks=3;}
++  else if(mbCounterShape(cpu,0x019b,2)){mbCounterHintPC=0x019b;mbCounterHintBlocks=2;}
++ }
++ *blocks=mbCounterHintBlocks;return mbCounterHintPC;
++}
++static int mbCounterWait(cz80_struc *cpu,unsigned pc,unsigned blocks) {
++ if(blocks<2||blocks>3)return 0;unsigned period=blocks*33;
++ if(cpu->nCyclesLeft<(int)period||(cpu->nEI!=0&&cpu->nEI!=1)||cpu->Halted||!(cpu->nInterruptLatch&CZ80_IRQSTATUS_NONE)||cpu->HL.W!=0xf002||cpu->AF.W!=0x0044)return 0;
++ unsigned char *ram=cpu->Read[0xf0];if(!ram||ram!=cpu->Write[0xf0]||ram[0xf001]||ram[0xf002]||(blocks==3&&ram[0xf003])||!mbCounterShape(cpu,pc,blocks))return 0;
++ unsigned cycles=(cpu->nCyclesLeft/period)*period;cpu->nCyclesLeft-=cycles;MBZ80CounterWaitCycles+=cycles;
++ if(!mbCounterReported){mbCounterReported=1;fprintf(stderr,"QSOUND_COUNTER_LOOP_READY pc=%04x counters=%u\n",pc,blocks);}
++ return 1;
++}
 +
 +int MBZ80QWaitEnabled=1;
 +unsigned long long MBZ80QWaitCycles=0;
@@ -6166,6 +6654,7 @@
 +
 +void Cz80_Init(cz80_struc *CPU)
 +{
++    mbCounterHintCPU=0;
 +	memset(CPU, 0, sizeof(cz80_struc));
 +
 +	CPU->pzR8[0] = &zB;
@@ -6209,6 +6698,7 @@
 +
 +    PC = CPU->PC;
 +    PCDiff = (UINT32)CPU->Fetch[(zRealPC) >> CZ80_FETCH_SFT] - (UINT32)CPU->FetchData[(zRealPC) >> CZ80_FETCH_SFT];
++    unsigned mbCounterBlocks=0;unsigned mbCounterPC=MBZ80CounterWaitEnabled?mbFindCounter(CPU,&mbCounterBlocks):0x10000;
 +    
 +//	CPU->nEI = 0;
 +	
@@ -6217,6 +6707,7 @@
 +Cz80_Exec:
 +    {
 +        if(MBZ80QWaitEnabled && zRealPC==0xe6 && mbQWait(CPU) && CPU->nCyclesLeft<=0)goto Cz80_Exec_End;
++        if(zRealPC==mbCounterPC && mbCounterWait(CPU,mbCounterPC,mbCounterBlocks) && CPU->nCyclesLeft<=0)goto Cz80_Exec_End;
 +        union16 *data = pzHL;
 +        Opcode = READ_OP();
 +        
@@ -6366,6 +6857,8 @@
 +
 +
 +__attribute__((destructor))static void mbQWaitSummary(void){fprintf(stderr,"QWAIT_BATCH_CYCLES=%llu\n",MBZ80QWaitCycles);}
++
++__attribute__((destructor))static void mbCounterSummary(void){fprintf(stderr,"QSOUND_COUNTER_BATCH_CYCLES=%llu\n",MBZ80CounterWaitCycles);}
 --- /dev/null
 +++ b/src/cpu/cz80/cz80.h
 @@ -0,0 +1,245 @@
