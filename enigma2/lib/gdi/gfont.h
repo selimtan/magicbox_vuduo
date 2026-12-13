@@ -3,6 +3,7 @@
 
 #include <lib/base/object.h>
 #include <string>
+#include <string_view>
 
 /**
  * \brief A softreference to a font.
@@ -14,6 +15,11 @@ class gFont: public iObject
 {
 	DECLARE_REF(gFont);
 public:
+	static constexpr std::string_view wideSuffix = ".wide";
+	static bool wideFamily(std::string_view name)
+	{
+		return name.size() > wideSuffix.size() && name.substr(name.size() - wideSuffix.size()) == wideSuffix;
+	}
 
 	std::string family;
 	int pointSize;

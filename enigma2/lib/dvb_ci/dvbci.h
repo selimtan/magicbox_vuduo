@@ -217,6 +217,8 @@ public:
 	void gotPMT(eDVBServicePMTHandler *pmthandler);
 	void ciRemoved(eDVBCISlot *slot);
 	int getSlotState(int slot);
+	bool loadNativeRules();
+	bool isNativeServicePlayable(const eServiceReference& reference);
 
 	int setCIEnabled(int slot, bool enabled);
 	int reset(int slot);

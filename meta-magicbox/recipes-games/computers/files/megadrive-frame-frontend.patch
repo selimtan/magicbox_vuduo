@@ -1,0 +1,204 @@
+Subject: [PATCH] Lease accurate Mega Drive frames and queue PCM independently
+Upstream-Status: Inappropriate [Magic Box runtime]
+
+--- a/frontend.cpp
++++ b/frontend.cpp
+@@ -5,6 +5,7 @@
+ #include "gameprotocol.h"
+ #include "gamepad.h"
+ #include "core-video.h"
++#include "megadrive-frame-lease.h"
+ #if (defined(MAGICBOX_SNES) || defined(MAGICBOX_MEGADRIVE)) && !defined(MB_ASYNC_RGB565_TRANSFER)
+ #define MB_ASYNC_RGB565_TRANSFER
+ #endif
+@@ -240,6 +241,9 @@
+ 
+ 
+ void videoIndexed(const void *,unsigned,unsigned,size_t,const uint32_t *,unsigned);
++std::vector<uint16_t> softwarePixels;
++bool softwareFrameActive = false;
++
+ void interruptedSignal(int) { interrupted = 1; }
+ void logMessage(enum retro_log_level, const char *format, ...) {
+     va_list args; va_start(args, format); vfprintf(stderr, format, args); va_end(args);
+@@ -267,6 +271,15 @@
+     }
+     case RETRO_ENVIRONMENT_SET_CORE_OPTIONS: {
+         for(auto *v=static_cast<retro_core_option_definition *>(data);v&&v->key;++v)variables.emplace(v->key,v->default_value?v->default_value:(v->values[0].value?v->values[0].value:""));
++        return true;
++    }
++    case MAGICBOX_MEGADRIVE_SOFTWARE_FRAME: {
++        if (!running || !data || softwareFrameActive) return false;
++        auto &request = *static_cast<MagicBoxMegaDriveSoftwareFrame *>(data);
++        if (request.prefix || !request.bytes || request.bytes % 2 || request.bytes > 512 * 512 * 2) return false;
++        softwarePixels.resize(request.bytes / 2);
++        request.pixels = softwarePixels.data();
++        softwareFrameActive = true;
+         return true;
+     }
+     case MAGICBOX_ENVIRONMENT_INDEXED_VIDEO:
+@@ -348,6 +361,17 @@
+ #endif
+     if(!data||!width||!height||width>Width||height>Height)
+         throw std::runtime_error("Invalid or missing frame with frame skipping disabled");
++    if (softwareFrameActive) {
++        softwareFrameActive = false;
++        const auto base = reinterpret_cast<uintptr_t>(softwarePixels.data());
++        const auto first = reinterpret_cast<uintptr_t>(data);
++        if (first < base || (first-base) % 2 || pixelFormat != RETRO_PIXEL_FORMAT_RGB565 || pitch != width*2)
++            throw std::runtime_error("Invalid leased Mega Drive frame");
++        if (!directDisplay->takeRGB565(softwarePixels,width,height,shared->frames.load()+1,(first-base)/2))
++            throw std::runtime_error("Native frame queue stopped");
++        shared->videoFrames.fetch_add(1);
++        return;
++    }
+     if(!directDisplay->frame(data,width,height,pitch,pixelFormat,nullptr,shared->frames.load()+1))
+         throw std::runtime_error("Native frame queue stopped");
+     shared->videoFrames.fetch_add(1);
+@@ -379,6 +403,30 @@
+     double audioCPUSeconds=0;
+     static double threadCPU(){timespec t{};clock_gettime(CLOCK_THREAD_CPUTIME_ID,&t);return t.tv_sec+t.tv_nsec/1e9;}
+     std::vector<int16_t> converted;
++    std::vector<int16_t> pending;
++    size_t readIndex = 0;
++
++    void flushPending() {
++        while (readIndex < pending.size() && !interrupted && !shared->stop.load()) {
++            const auto written = write(pcm, pending.data() + readIndex, (pending.size() - readIndex) / 2);
++            if (written == -EAGAIN || !written) break;
++            if (written < 0) {
++                if (written == -EPIPE) shared->audioUnderruns.fetch_add(1);
++                if (recover(pcm, written, 1) < 0) {
++                    shared->audioError.store(4);
++                    break;
++                }
++                continue;
++            }
++            readIndex += 2 * static_cast<size_t>(written);
++            shared->pcmFrames.fetch_add(written);
++        }
++        if (readIndex == pending.size()) {
++            pending.clear();
++            readIndex = 0;
++        }
++    }
++
+ public:
+     void start(double requestedRate,double fps,bool adapt,unsigned queuePeriods=6,double feedbackGain=0) {
+         sourceRate = requestedRate;
+@@ -394,7 +442,7 @@
+         ALSA("snd_pcm_writei", write); ALSA("snd_pcm_recover", recover); ALSA("snd_pcm_close", close);
+         ALSA("snd_pcm_state", state); ALSA("snd_pcm_drop", drop); ALSA("snd_pcm_prepare", prepare);
+ #undef ALSA
+-        if (!open || !write || !recover || !close || open(&pcm, "hw:0,0", 0, 0) < 0) {
++        if (!open || !write || !recover || !close || open(&pcm, "hw:0,0", 0, 1) < 0) {
+             pcm = nullptr; shared->audioError.store(2); return;
+         }
+         // BCM7335 requires 32 periods and at least 32768 frames; the usual
+@@ -445,6 +493,8 @@
+         if (value && drop) drop(pcm);
+         if (!value && prepare) prepare(pcm);
+         isPaused = value;
++        pending.clear();
++        readIndex = 0;
+         sourceClock.reset();
+         if (trimRate) resampler.rate(sourceRate = trimRate, deviceRate);
+     }
+@@ -452,7 +502,7 @@
+         if (!adaptClock) {
+             if (trimRate && shared->pcmState.load() == 3) {
+                 const double target = periodFrames * targetPeriods;
+-                const double depth = shared->queuedAudioFrames.load();
++                const double depth = shared->queuedAudioFrames.load() + (pending.size() - readIndex) / 2;
+                 const double adjustment = std::clamp(trimGain * (depth - target) / target, -0.03, 0.005);
+                 sourceRate += (trimRate * (1 + adjustment) - sourceRate) * 0.25;
+                 resampler.rate(sourceRate, deviceRate);
+@@ -463,6 +513,7 @@
+         if(rate>0){sourceRate=rate;resampler.rate(sourceRate,deviceRate);}
+     }
+     void status() {
++        if (pcm) flushPending();
+         if (pcm && state) shared->pcmState.store(state(pcm));
+         unsigned long buffer=0,period=0;long free=-1;
+         if(pcm && sizes && available && !sizes(pcm,&buffer,&period))free=available(pcm);
+@@ -484,14 +535,16 @@
+         // Continuous interpolation, within one PCM LSB of the former double path.
+         converted.resize((static_cast<size_t>(frames * deviceRate / sourceRate) + 4) * 2);
+         const auto outputFrames = resampler.run(data, frames, converted.data());
+-        size_t done = 0;
+-        while (done < outputFrames && !interrupted && !shared->stop.load()) {
+-            long result = write(pcm, converted.data() + done * 2, outputFrames - done);
+-            if (result < 0) {
+-                if (result == -EPIPE) shared->audioUnderruns.fetch_add(1);
+-                if (recover(pcm, result, 1) < 0) { shared->audioError.store(4); break; }
+-            } else if (result) { done += result; shared->pcmFrames.fetch_add(result); }
+-            else break;
++        if (readIndex >= 8192) {
++            pending.erase(pending.begin(), pending.begin() + readIndex);
++            readIndex = 0;
++        }
++        pending.insert(pending.end(), converted.begin(), converted.begin() + outputFrames * 2);
++        flushPending();
++        while (pending.size() - readIndex > 16384 && !interrupted && !shared->stop.load()
++               && !shared->audioError.load()) {
++            std::this_thread::sleep_for(std::chrono::microseconds(500));
++            flushPending();
+         }
+         if(adaptClock)audioCPUSeconds=std::max(0.0,threadCPU()-cpuBefore);
+         return frames;
+@@ -904,7 +957,7 @@
+ #endif
+         const double audioRate = av.timing.sample_rate * playbackFps / av.timing.fps;
+ #ifdef MAGICBOX_MEGADRIVE_FLOOR
+-        constexpr unsigned audioPeriods = 12;
++        constexpr unsigned audioPeriods = 14;
+ #else
+         constexpr unsigned audioPeriods = 8;
+ #endif
+--- a/magicbox_async_display.h
++++ b/magicbox_async_display.h
+@@ -24,6 +24,7 @@
+ #ifdef MB_ASYNC_RGB565_TRANSFER
+   bool owned=false;
+   std::vector<uint16_t> rgb565;
++  size_t rgb565Offset=0;
+ #endif
+  };
+  MBDirectDisplay display;
+@@ -38,7 +39,7 @@
+  const unsigned capacity,prefill;
+ #ifdef MB_ASYNC_RGB565_TRANSFER
+  static constexpr unsigned DeepPrefill=8, DeepPacedCapacity=10;
+- static constexpr unsigned RefillPrefill=12, RefillPacedCapacity=14;
++ static constexpr unsigned RefillPrefill=17, RefillPacedCapacity=20;
+  Slot slots[RefillPacedCapacity];
+ #else
+  Slot slots[DefaultPacedCapacity];
+@@ -93,7 +94,7 @@
+    auto &s=slots[selected];
+    const void *pixels=s.pixels.data();
+ #ifdef MB_ASYNC_RGB565_TRANSFER
+-   if(s.owned)pixels=s.rgb565.data();
++   if(s.owned)pixels=s.rgb565.data()+s.rgb565Offset;
+ #endif
+    try{display.frame(pixels,s.w,s.h,s.w*(s.indexed?1:s.format==1?4:2),s.format,s.indexed?s.palette:nullptr,s.sequence);}
+    catch(const std::exception &e){
+@@ -164,8 +165,8 @@
+   {std::lock_guard<std::mutex> lock(mutex);s.state=2;}changed.notify_all();return true;
+  }
+ #ifdef MB_ASYNC_RGB565_TRANSFER
+- bool takeRGB565(std::vector<uint16_t> &pixels,unsigned w,unsigned h,uint32_t sequence){
+-  if(!w||!h||w>512||h>512||pixels.size()!=size_t(w)*h)throw std::runtime_error("Invalid owned RGB565 frame");
++ bool takeRGB565(std::vector<uint16_t> &pixels,unsigned w,unsigned h,uint32_t sequence,size_t prefix=0){
++  if(!w||!h||w>512||h>512||prefix>pixels.size()||pixels.size()-prefix<size_t(w)*h)throw std::runtime_error("Invalid owned RGB565 frame");
+   {
+    std::unique_lock<std::mutex> lock(mutex);
+    changed.wait(lock,[&]{return closing||!error.empty()||slots[writeIndex].state==0;});
+@@ -173,6 +174,7 @@
+    if(closing)return false;
+    auto &slot=slots[writeIndex];
+    slot.rgb565.swap(pixels);
++   slot.rgb565Offset=prefix;
+    slot.w=w;slot.h=h;slot.format=2;slot.sequence=sequence;slot.indexed=false;slot.owned=true;
+    slot.state=2;writeIndex=(writeIndex+1)%capacity;++queued;
+   }

@@ -241,8 +241,6 @@ class Screen(dict):
 				f()
 
 	def applySkin(self):
-		from Tools.MagicBoxPages import prepare
-		prepare(self)
 		self.scale = ((getDesktop(GUI_SKIN_ID).size().width(), getDesktop(GUI_SKIN_ID).size().width()), (getDesktop(GUI_SKIN_ID).size().height(), getDesktop(GUI_SKIN_ID).size().height()))
 		zPosition = 0
 		for (key, value) in self.skinAttributes:

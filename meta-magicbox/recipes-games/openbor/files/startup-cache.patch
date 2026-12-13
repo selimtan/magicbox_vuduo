@@ -1,0 +1,1271 @@
+Subject: Use prepared OpenBOR assets on the original Vu+ Duo
+Upstream-Status: Inappropriate [Magic Box installed asset cache]
+
+--- a/engines/6391/openbor.c
++++ b/engines/6391/openbor.c
+@@ -16,6 +16,7 @@
+ #include "models.h"
+ #include "translation.h"
+ #include "soundmix.h"
++#include <ctype.h>
+ 
+ #define NaN 0xAAAAAAAA
+ 
+@@ -25,6 +26,9 @@
+ 
+ s_sprite_list *sprite_list;
+ s_sprite_map *sprite_map;
++
++#define SPRITE_BUCKETS 8192u
++static unsigned sprite_bucket_heads[SPRITE_BUCKETS];
+ 
+ s_savelevel *savelevel;
+ s_savescore savescore;
+@@ -4140,6 +4144,7 @@
+         sprite_map = NULL;
+     }
+     sprites_loaded = 0;
++    memset(sprite_bucket_heads, 0, sizeof(sprite_bucket_heads));
+ }
+ 
+ // allocate enough members for sprite_map
+@@ -4243,52 +4248,89 @@
+     }
+ }
+ 
+-// Returns sprite index.
+-// Does not return on error, as it would shut the program down.
+-// UT:
+-// bmpformat - In 24bit mode, a sprite can have a 24bit palette(e.g., panel),
+-//             so add this paramter to let sprite encoding function know.
+-//             Actually the sprite pixel encoding method is the same, but a
+-//             24bit palettte sprite should have a palette allocated at the end of
+-//             pixel data, and the information is carried by the bitmap paramter.
++static unsigned sprite_name_bucket(const char *filename)
++{
++    unsigned hash = 2166136261u;
++    for (const unsigned char *byte = (const unsigned char *)filename; *byte; ++byte)
++    {
++        hash = (hash ^ (unsigned)tolower(*byte)) * 16777619u;
++    }
++    return hash % SPRITE_BUCKETS;
++}
++
++#include "source/gamelib/magicbox_sprite_cache.h"
++
++static int register_sprite(unsigned bucket, s_sprite_list *node, int centerx, int centery)
++{
++    prepare_sprite_map(sprites_loaded + 1);
++    s_sprite_map *entry = sprite_map + sprites_loaded;
++    entry->node = node;
++    entry->centerx = centerx;
++    entry->centery = centery;
++    entry->next_in_bucket = sprite_bucket_heads[bucket];
++    sprite_bucket_heads[bucket] = sprites_loaded + 1;
++    return sprites_loaded++;
++}
++
++// The first load of a file determines its palette and encoded sprite data.
++// Entries with other origins reuse the sprite node, as in the original map.
+ int loadsprite(char *filename, int ofsx, int ofsy, int bmpformat)
+ {
+-    ptrdiff_t i, size, len;
+-    s_bitmap *bitmap = NULL;
++    size_t size, len;
++    s_bitmap *bitmap;
+     int clipl, clipr, clipt, clipb;
+-    s_sprite_list *curr = NULL, *head = NULL, *toshare = NULL;
+-
+-    for(i = 0; i < sprites_loaded; i++)
+-    {
+-        if(sprite_map && sprite_map[i].node)
+-        {
+-            if(stricmp(sprite_map[i].node->filename, filename) == 0)
+-            {
+-                if(!sprite_map[i].node->sprite)
+-                {
+-                    sprite_map[i].node->sprite = loadsprite2(filename, NULL, NULL);
+-                }
+-                if(sprite_map[i].centerx + sprite_map[i].node->sprite->offsetx == ofsx &&
+-                        sprite_map[i].centery + sprite_map[i].node->sprite->offsety == ofsy)
+-                {
+-                    return i;
+-                }
+-                else
+-                {
+-                    toshare = sprite_map[i].node;
+-                }
+-            }
+-        }
+-    }
+-
+-    if(toshare)
+-    {
+-        prepare_sprite_map(sprites_loaded + 1);
+-        sprite_map[sprites_loaded].node = toshare;
+-        sprite_map[sprites_loaded].centerx = ofsx - toshare->sprite->offsetx;
+-        sprite_map[sprites_loaded].centery = ofsy - toshare->sprite->offsety;
+-        ++sprites_loaded;
+-        return sprites_loaded - 1;
++    s_sprite_list *curr, *toshare = NULL;
++    const unsigned bucket = sprite_name_bucket(filename);
++    int found = -1;
++
++    // Chains newest-first. Keep the earliest matching entry for mods that
++    // change an existing sprite's origin at runtime.
++    for (unsigned link = sprite_bucket_heads[bucket]; link; )
++    {
++        const unsigned index = link - 1;
++        const s_sprite_map *entry = sprite_map + index;
++        link = entry->next_in_bucket;
++        s_sprite_list *node = entry->node;
++        if (stricmp(node->filename, filename) != 0)
++        {
++            continue;
++        }
++        if (!node->sprite)
++        {
++            node->sprite = loadsprite2(filename, NULL, NULL);
++        }
++        if (entry->centerx + node->sprite->offsetx == ofsx &&
++            entry->centery + node->sprite->offsety == ofsy)
++        {
++            found = index;
++        }
++        toshare = node;
++    }
++
++    if (found >= 0)
++    {
++        return found;
++    }
++    if (toshare)
++    {
++        return register_sprite(bucket, toshare, ofsx - toshare->sprite->offsetx,
++                               ofsy - toshare->sprite->offsety);
++    }
++
++    s_sprite *cached = lookup_encoded_sprite(filename, bucket, bmpformat, ofsx, ofsy);
++    if (cached)
++    {
++        curr = malloc(sizeof(*curr));
++        if (!curr || !(curr->filename = strdup(filename)))
++        {
++            free(curr);
++            free(cached);
++            borShutdown(1, "loadsprite() Out of memory!\n");
++        }
++        curr->sprite = cached;
++        curr->next = sprite_list;
++        sprite_list = curr;
++        return register_sprite(bucket, curr, ofsx - cached->offsetx, ofsy - cached->offsety);
+     }
+ 
+     bitmap = loadbitmap(filename, packfile, bmpformat);
+@@ -4302,38 +4344,32 @@
+     len = strlen(filename);
+     size = fakey_encodesprite(bitmap);
+     curr = malloc(sizeof(*curr));
++    if (!curr)
++    {
++        freebitmap(bitmap);
++        borShutdown(1, "loadsprite() Out of memory!\n");
++    }
+     curr->sprite = malloc(size);
+     curr->filename = malloc(len + 1);
+-    if(curr == NULL || curr->sprite == NULL || curr->filename == NULL)
+-    {
++    if (!curr->sprite || !curr->filename)
++    {
++        free(curr->sprite);
++        free(curr->filename);
++        free(curr);
+         freebitmap(bitmap);
+         borShutdown(1, "loadsprite() Out of memory!\n");
+     }
+-    memcpy(curr->filename, filename, len);
+-    curr->filename[len] = 0;
++    memcpy(curr->filename, filename, len + 1);
+     encodesprite(ofsx - clipl, ofsy - clipt, bitmap, curr->sprite);
+-    if(sprite_list == NULL)
+-    {
+-        sprite_list = curr;
+-        sprite_list->next = NULL;
+-    }
+-    else
+-    {
+-        head = sprite_list;
+-        sprite_list = curr;
+-        sprite_list->next = head;
+-    }
+-    prepare_sprite_map(sprites_loaded + 1);
+-    sprite_map[sprites_loaded].node = sprite_list;
+-    sprite_map[sprites_loaded].centerx = ofsx - clipl;
+-    sprite_map[sprites_loaded].centery = ofsy - clipt;
+-    sprite_list->sprite->offsetx = clipl;
+-    sprite_list->sprite->offsety = clipt;
+-    sprite_list->sprite->srcwidth = bitmap->width;
+-    sprite_list->sprite->srcheight = bitmap->height;
++    curr->next = sprite_list;
++    sprite_list = curr;
++    curr->sprite->offsetx = clipl;
++    curr->sprite->offsety = clipt;
++    curr->sprite->srcwidth = bitmap->width;
++    curr->sprite->srcheight = bitmap->height;
++    write_encoded_sprite(filename, bmpformat, curr->sprite, size);
+     freebitmap(bitmap);
+-    ++sprites_loaded;
+-    return sprites_loaded - 1;
++    return register_sprite(bucket, curr, ofsx - clipl, ofsy - clipt);
+ }
+ 
+ void load_special_sprites()
+@@ -12496,6 +12532,7 @@
+             update_loading(&loadingbg[0], ++pos, modelLoadCount);
+         }
+     }
++    finish_sprite_cache_build();
+     printf("\nLoading models...............\tDone!\n");
+ 
+ 
+@@ -34589,6 +34626,8 @@
+ {
+     int i;
+ 
++    begin_sprite_cache();
++
+     printf("FileCaching System Init......\t");
+     if(pak_init())
+     {
+--- a/engines/6391/source/gamelib/types.h
++++ b/engines/6391/source/gamelib/types.h
+@@ -151,6 +151,7 @@
+     int pixelformat;
+     struct spritestruct *mask;
+     unsigned char *palette;
++    const int *render_data;
+     int data[ANYNUMBER];
+ } s_sprite;
+ 
+@@ -168,6 +169,7 @@
+     s_sprite_list *node;
+     int  centerx;
+     int  centery;
++    unsigned next_in_bucket;
+ } s_sprite_map;
+ 
+ void set_blendtables(unsigned char *tables[]); // set global blend tables for 8bit mode
+--- a/engines/6391/source/gamelib/sprite.c
++++ b/engines/6391/source/gamelib/sprite.c
+@@ -506,7 +506,7 @@
+         return;
+     }
+     // Init line table pointer
+-    linetab = (int *)(sprite->data);
++    linetab = (int *)(sprite->render_data);
+     // clip top
+     if(y < ymin)
+     {
+@@ -700,6 +700,7 @@
+     if(dest)
+     {
+         dest->magic = sprite_magic;
++        dest->render_data = dest->data;
+     }
+ 
+     if(bitmap->width <= 0 || bitmap->height <= 0)
+--- a/engines/6391/source/gamelib/spritex8p16.c
++++ b/engines/6391/source/gamelib/spritex8p16.c
+@@ -411,10 +411,10 @@
+         return;
+     }
+     // Init line table pointer
+-    linetab = (int *)(sprite->data);
++    linetab = (int *)(sprite->render_data);
+     if(sprite->mask)
+     {
+-        masklinetab = (int *)(sprite->mask->data);
++        masklinetab = (int *)(sprite->mask->render_data);
+         //if(w!=sprite->mask->width) { printf("Wrong mask width. %i %i\n", w, sprite->mask->width); return; }
+         //if(h!=sprite->mask->height) { printf("Wrong mask height. %i %i\n", h, sprite->mask->height); return; }
+     }
+--- a/engines/6391/source/gamelib/spritex8p32.c
++++ b/engines/6391/source/gamelib/spritex8p32.c
+@@ -412,10 +412,10 @@
+         return;
+     }
+     // Init line table pointer
+-    linetab = (int *)(sprite->data);
++    linetab = (int *)(sprite->render_data);
+     if(sprite->mask)
+     {
+-        masklinetab = (int *)(sprite->mask->data);
++        masklinetab = (int *)(sprite->mask->render_data);
+         //if(w!=sprite->mask->width) { printf("Wrong mask width. %i %i\n", w, sprite->mask->width); return; }
+         //if(h!=sprite->mask->height) { printf("Wrong mask height. %i %i\n", h, sprite->mask->height); return; }
+     }
+--- a/engines/6391/source/gamelib/transform.c
++++ b/engines/6391/source/gamelib/transform.c
+@@ -214,7 +214,7 @@
+     //	return 0;
+ 
+ 
+-    linetab = ((int *)sprite->data) + y;
++    linetab = ((int *)sprite->render_data) + y;
+ 
+     data = ((unsigned char *)linetab) + (*linetab);
+ 
+@@ -704,7 +704,7 @@
+         trans_sh = src->sprite->height;
+         if(trans_sw)
+         {
+-            ptr_src = (unsigned char *)src->sprite->data;
++            ptr_src = (unsigned char *)src->sprite->render_data;
+             cur_spr = ptr_src + (*(int *)ptr_src);
+         }
+         table = drawmethod->table ? drawmethod->table : src->sprite->palette;
+--- a/engines/6391/source/gamelib/packfile.c
++++ b/engines/6391/source/gamelib/packfile.c
+@@ -99,6 +99,8 @@
+ static int pak_vfdsize[MAXPACKHANDLES];
+ static int pak_vfdpos[MAXPACKHANDLES];
+ static int pak_vfdreadahead[MAXPACKHANDLES];
++
++#include "magicbox_text_cache.h"
+ static int pak_headerstart;
+ static int pak_headersize;
+ static unsigned char *pak_cdheader;
+@@ -589,7 +591,7 @@
+ 
+ void update_filecache_vfd(int vfd)
+ {
+-    if(pak_vfdexists[vfd])
++    if(pak_vfdexists[vfd] && !text_cache.handles[vfd])
+     {
+         filecache_setvfd(vfd, pak_vfdstart[vfd], (pak_vfdstart[vfd] + pak_vfdpos[vfd]) / CACHEBLOCKSIZE, (pak_vfdreadahead[vfd] + (CACHEBLOCKSIZE - 1)) / CACHEBLOCKSIZE);
+     }
+@@ -716,6 +718,7 @@
+ 
+     pak_vfdstart[vfd] = readlsb32(pak_header + hpos + 4);
+     pak_vfdsize[vfd] = readlsb32(pak_header + hpos + 8);
++    text_cache.handles[vfd] = lookup_text_entry(pak_vfdstart[vfd], pak_vfdsize[vfd]);
+ 
+     pak_vfdpos[vfd] = 0;
+     pak_vfdexists[vfd] = 1;
+@@ -725,7 +728,7 @@
+     update_filecache_vfd(vfd);
+ 
+     // if we want prebuffering, wait for it
+-    if(prebuffersize > 0)
++    if(prebuffersize > 0 && !text_cache.handles[vfd])
+     {
+         filecache_wait_for_prebuffer(vfd, (prebuffersize + ((CACHEBLOCKSIZE) - 1)) / CACHEBLOCKSIZE);
+     }
+@@ -808,6 +811,12 @@
+     {
+         len = paksize - pos;
+     }
++    if (text_cache.handles[fd])
++    {
++        memcpy(dest, text_cache.handles[fd] + pak_vfdpos[fd], len);
++        pak_vfdpos[fd] += len;
++        return len;
++    }
+     end = pos + len;
+ 
+     update_filecache_vfd(fd);
+@@ -941,6 +950,7 @@
+     {
+         return -1;
+     }
++    text_cache.handles[handle] = NULL;
+     pak_vfdexists[handle] = 0;
+     update_filecache_vfd(handle);
+     return 0;
+@@ -1186,6 +1196,7 @@
+         free(pak_cdheader);
+         pak_cdheader = NULL;
+     }
++    close_text_cache();
+     filecache_term();
+     close(pakfd);
+     pakfd           = -1;
+@@ -1342,6 +1353,7 @@
+     }
+     // finally, initialize the filecache
+     filecache_init(pakfd, (paksize + 0x7FF) / 0x800, CACHEBLOCKSIZE, CACHEBLOCKS, MAXPACKHANDLES);
++    begin_text_cache();
+     pak_initialized = 1;
+     return (CACHEBLOCKSIZE * CACHEBLOCKS + 64);
+ }
+--- /dev/null
++++ b/engines/6391/source/gamelib/magicbox_sprite_cache.h
+@@ -0,0 +1,208 @@
++/* Native sprite data for the hardware trial. The original PAK remains intact. */
++#include <stdint.h>
++#include <sys/mman.h>
++#include <sys/stat.h>
++#include <fcntl.h>
++#include <unistd.h>
++
++#define CACHE_NO_PALETTE UINT32_MAX
++
++struct sprite_cache_record {
++    uint32_t name_size, format, offset, length, palette, pixel_format;
++    int32_t width, height, left, top, source_width, source_height;
++};
++
++struct sprite_cache_entry {
++    struct sprite_cache_record record;
++    const char *name;
++    const unsigned char *palette;
++    unsigned next;
++};
++
++static struct sprite_cache_entry *sprite_cache;
++static unsigned sprite_cache_buckets[SPRITE_BUCKETS];
++static const unsigned char *sprite_cache_data;
++static FILE *sprite_cache_output_index, *sprite_cache_output_data;
++static unsigned sprite_cache_hits, sprite_cache_misses;
++
++static int sprite_cache_path(char *path, size_t size, const char *directory, const char *name)
++{
++    int used = snprintf(path, size, "%s/%s", directory, name);
++    return used >= 0 && (size_t)used < size;
++}
++
++static void *sprite_cache_read(const char *directory, const char *name, size_t *size)
++{
++    char path[4096];
++    struct stat info;
++    if (!sprite_cache_path(path, sizeof(path), directory, name))
++        return NULL;
++    int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
++    if (fd < 0)
++        return NULL;
++    void *data = NULL;
++    if (!fstat(fd, &info) && S_ISREG(info.st_mode) &&
++        info.st_size > 0 && info.st_size <= 384 * 1024 * 1024)
++    {
++        *size = (size_t)info.st_size;
++        data = mmap(NULL, *size, PROT_READ, MAP_PRIVATE, fd, 0);
++        if (data == MAP_FAILED)
++            data = NULL;
++    }
++    close(fd);
++    return data;
++}
++
++static void begin_sprite_cache(void)
++{
++    const char *output = getenv("MB_SPRITE_BUILD");
++    const char *input = getenv("MB_SPRITE_READ");
++    if (output)
++    {
++        char path[4096];
++        if (!sprite_cache_path(path, sizeof(path), output, "sprites.idx"))
++            return;
++        sprite_cache_output_index = fopen(path, "wb");
++        if (!sprite_cache_path(path, sizeof(path), output, "sprites.dat"))
++            return;
++        sprite_cache_output_data = fopen(path, "wb");
++        if (sprite_cache_output_index)
++            fwrite("OBS2", 1, 4, sprite_cache_output_index);
++        return;
++    }
++    if (!input)
++        return;
++
++    size_t index_size = 0, data_size = 0;
++    unsigned char *index = sprite_cache_read(input, "sprites.idx", &index_size);
++    unsigned char *data = sprite_cache_read(input, "sprites.dat", &data_size);
++    if (!index || !data || index_size <= 4 || index_size > 32 * 1024 * 1024 || memcmp(index, "OBS2", 4))
++        goto invalid;
++    const size_t capacity = index_size / (sizeof(struct sprite_cache_record) + 1);
++    sprite_cache = calloc(capacity, sizeof(*sprite_cache));
++    if (!sprite_cache)
++        goto invalid;
++    size_t at = 4;
++    unsigned entries = 0;
++    while (at < index_size)
++    {
++        struct sprite_cache_record record;
++        if (index_size - at < sizeof(record) || entries >= capacity)
++            goto invalid;
++        memcpy(&record, index + at, sizeof(record));
++        at += sizeof(record);
++        if (record.name_size < 2 || record.name_size > index_size - at ||
++            memchr(index + at, 0, record.name_size) != index + at + record.name_size - 1 ||
++            record.offset % 4 || record.offset > data_size || record.length > data_size - record.offset ||
++            record.width < 0 || record.height < 0 ||
++            (uint32_t)record.height > record.length / sizeof(int) ||
++            (record.palette != CACHE_NO_PALETTE &&
++             (record.palette != PAL_BYTES || PAL_BYTES > index_size - at - record.name_size)))
++            goto invalid;
++        struct sprite_cache_entry *entry = sprite_cache + entries;
++        entry->record = record;
++        entry->name = (const char *)(index + at);
++        at += record.name_size;
++        if (record.palette != CACHE_NO_PALETTE)
++        {
++            entry->palette = index + at;
++            at += PAL_BYTES;
++        }
++        const unsigned bucket = sprite_name_bucket(entry->name);
++        entry->next = sprite_cache_buckets[bucket];
++        sprite_cache_buckets[bucket] = ++entries;
++    }
++    sprite_cache_data = data;
++    return;
++invalid:
++    free(sprite_cache);
++    sprite_cache = NULL;
++    memset(sprite_cache_buckets, 0, sizeof(sprite_cache_buckets));
++    if (index)
++        munmap(index, index_size);
++    if (data)
++        munmap(data, data_size);
++}
++
++static s_sprite *lookup_encoded_sprite(const char *name, unsigned bucket, int format, int x, int y)
++{
++    if (!sprite_cache_data)
++        return NULL;
++    for (unsigned link = sprite_cache_buckets[bucket]; link; )
++    {
++        const struct sprite_cache_entry *entry = sprite_cache + link - 1;
++        link = entry->next;
++        const struct sprite_cache_record *record = &entry->record;
++        if (record->format != (unsigned)format || stricmp(entry->name, name))
++            continue;
++        const int palette_bytes = record->palette == CACHE_NO_PALETTE ? 0 : PAL_BYTES;
++        s_sprite *sprite = calloc(1, sizeof(*sprite) + palette_bytes);
++        if (!sprite)
++            return NULL;
++        sprite->magic = sprite_magic;
++        if (record->width > 0 && record->height > 0)
++        {
++            sprite->centerx = x - record->left;
++            sprite->centery = y - record->top;
++        }
++        sprite->offsetx = record->left;
++        sprite->offsety = record->top;
++        sprite->width = record->width;
++        sprite->height = record->height;
++        sprite->srcwidth = record->source_width;
++        sprite->srcheight = record->source_height;
++        sprite->pixelformat = record->pixel_format;
++        const unsigned char *bytes = sprite_cache_data + record->offset;
++        sprite->render_data = (const int *)bytes;
++        if (palette_bytes)
++        {
++            sprite->palette = (unsigned char *)(sprite + 1);
++            memcpy(sprite->palette, entry->palette, palette_bytes);
++        }
++        ++sprite_cache_hits;
++        return sprite;
++    }
++    ++sprite_cache_misses;
++    return NULL;
++}
++
++static void write_encoded_sprite(const char *name, int format, const s_sprite *sprite, size_t total)
++{
++    if (!sprite_cache_output_index || !sprite_cache_output_data)
++        return;
++    const unsigned char *bytes = (const unsigned char *)sprite->render_data;
++    size_t head = (size_t)(bytes - (const unsigned char *)sprite);
++    size_t length = 0;
++    if (sprite->width > 0 && sprite->height > 0)
++        length = sprite->palette ? (size_t)(sprite->palette - bytes) :
++                 (total > head ? total - head : 0);
++    long offset = ftell(sprite_cache_output_data);
++    if (offset < 0 || (unsigned long)offset >= UINT32_MAX - length - 4)
++        return;
++    const unsigned padding = (4u - (unsigned)offset % 4u) % 4u;
++    const struct sprite_cache_record record = {
++        .name_size = strlen(name) + 1, .format = format, .offset = (unsigned)offset + padding,
++        .length = length, .palette = sprite->palette ? PAL_BYTES : CACHE_NO_PALETTE,
++        .pixel_format = sprite->pixelformat, .width = sprite->width, .height = sprite->height,
++        .left = sprite->offsetx, .top = sprite->offsety,
++        .source_width = sprite->srcwidth, .source_height = sprite->srcheight,
++    };
++    const unsigned zero = 0;
++    fwrite(&zero, 1, padding, sprite_cache_output_data);
++    fwrite(bytes, 1, length, sprite_cache_output_data);
++    fwrite(&record, sizeof(record), 1, sprite_cache_output_index);
++    fwrite(name, 1, record.name_size, sprite_cache_output_index);
++    if (sprite->palette)
++        fwrite(sprite->palette, 1, PAL_BYTES, sprite_cache_output_index);
++}
++
++static void finish_sprite_cache_build(void)
++{
++    if (sprite_cache_output_index)
++        fclose(sprite_cache_output_index);
++    if (sprite_cache_output_data)
++        fclose(sprite_cache_output_data);
++    sprite_cache_output_data = sprite_cache_output_index = NULL;
++    if (sprite_cache_data)
++        fprintf(stderr, "STARTUP_SPRITE_CACHE hits=%u misses=%u\n", sprite_cache_hits, sprite_cache_misses);
++}
+--- /dev/null
++++ b/engines/6391/source/gamelib/magicbox_text_cache.h
+@@ -0,0 +1,94 @@
++/* The files are lossless copies of text entries from the associated PAK. */
++#include <stdint.h>
++#include <sys/mman.h>
++#include <sys/stat.h>
++
++struct text_cache_entry {
++    uint32_t pak_offset, length, cached_offset;
++};
++
++static struct {
++    const struct text_cache_entry *index;
++    size_t index_size;
++    const unsigned char *data;
++    size_t data_size;
++    const unsigned char *handles[MAXPACKHANDLES];
++} text_cache;
++
++static const void *open_text_cache_file(const char *directory, const char *name, size_t *size)
++{
++    char path[4096];
++    struct stat info;
++    const int length = snprintf(path, sizeof(path), "%s/%s", directory, name);
++    if (length < 0 || (size_t)length >= sizeof(path))
++        return NULL;
++    int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
++    if (fd < 0)
++        return NULL;
++    const void *data = NULL;
++    if (!fstat(fd, &info) && S_ISREG(info.st_mode) && info.st_size > 0 && info.st_size <= 48 * 1024 * 1024)
++    {
++        *size = (size_t)info.st_size;
++        data = mmap(NULL, *size, PROT_READ, MAP_PRIVATE, fd, 0);
++        if (data == MAP_FAILED)
++            data = NULL;
++    }
++    close(fd);
++    return data;
++}
++
++static void close_text_cache(void)
++{
++    if (text_cache.index)
++        munmap((void *)text_cache.index, text_cache.index_size);
++    if (text_cache.data)
++        munmap((void *)text_cache.data, text_cache.data_size);
++    memset(&text_cache, 0, sizeof(text_cache));
++}
++
++static void begin_text_cache(void)
++{
++    const char *directory = getenv("MB_SPRITE_READ");
++    if (!directory)
++        return;
++    text_cache.index = open_text_cache_file(directory, "text.idx", &text_cache.index_size);
++    text_cache.data = open_text_cache_file(directory, "text.dat", &text_cache.data_size);
++    if (!text_cache.index || !text_cache.data || text_cache.index_size % sizeof(*text_cache.index) ||
++        text_cache.index_size > 1024 * 1024)
++    {
++        close_text_cache();
++        return;
++    }
++    uint32_t previous_offset = 0;
++    const size_t entries = text_cache.index_size / sizeof(*text_cache.index);
++    for (size_t n = 0; n < entries; ++n)
++    {
++        const struct text_cache_entry *entry = text_cache.index + n;
++        if (entry->pak_offset <= previous_offset || entry->cached_offset > text_cache.data_size ||
++            entry->length > text_cache.data_size - entry->cached_offset)
++        {
++            close_text_cache();
++            return;
++        }
++        previous_offset = entry->pak_offset;
++    }
++    madvise((void *)text_cache.data, text_cache.data_size, MADV_WILLNEED);
++    fprintf(stderr, "STARTUP_TEXT_CACHE entries=%zu\n", entries);
++}
++
++static const unsigned char *lookup_text_entry(uint32_t pak_offset, uint32_t size)
++{
++    size_t first = 0, end = text_cache.index_size / sizeof(*text_cache.index);
++    while (first < end)
++    {
++        const size_t mid = first + (end - first) / 2;
++        const struct text_cache_entry *entry = text_cache.index + mid;
++        if (entry->pak_offset == pak_offset)
++            return entry->length == size ? text_cache.data + entry->cached_offset : NULL;
++        if (entry->pak_offset < pak_offset)
++            first = mid + 1;
++        else
++            end = mid;
++    }
++    return NULL;
++}
+--- a/engines/6391/source/scriptlib/Instruction.c
++++ b/engines/6391/source/scriptlib/Instruction.c
+@@ -10,39 +10,66 @@
+ #include <stdlib.h>
+ #include <string.h>
+ 
+-void Instruction_InitViaToken(Instruction *pins, OpCode code, Token *pToken )
+-{
+-    memset(pins, 0, sizeof(Instruction));
++extern void borShutdown(int status, char *msg, ...);
++
++static StoredToken *allocate_token(const Token *token)
++{
++    const size_t length = token ? strnlen(token->theSource, MAX_TOKEN_LENGTH) : 0;
++    StoredToken *stored = malloc(sizeof(*stored) + length + 1);
++    if (!stored)
++        borShutdown(1, "OpenBOR script token allocation failed.\n");
++    stored->theType = token ? token->theType : END_OF_TOKENS;
++    if (token)
++    {
++        stored->theTextPosition = token->theTextPosition;
++        stored->charOffset = token->charOffset;
++        memcpy(stored->theSource, token->theSource, length);
++    }
++    else
++    {
++        stored->theTextPosition = (TEXTPOS){0, 0};
++        stored->charOffset = 0;
++    }
++    stored->theSource[length] = 0;
++    return stored;
++}
++
++void Instruction_InitViaToken(Instruction *pins, OpCode code, Token *token)
++{
++    memset(pins, 0, sizeof(*pins));
+     pins->OpCode = code;
+-    pins->theToken = malloc(sizeof(Token));
+-    memset(pins->theToken, 0, sizeof(Token));
+-    if(pToken)
+-    {
+-        *(pins->theToken) = *pToken;
+-    }
+-    else
+-    {
+-        pins->theToken->theType = END_OF_TOKENS;
+-    }
+-}
+-
+-void Instruction_InitViaLabel(Instruction *pins, OpCode code, LPCSTR label )
+-{
+-    memset(pins, 0, sizeof(Instruction));
+-    pins->OpCode = code;
+-    pins->theToken = malloc(sizeof(Token));
+-    memset(pins->theToken, 0, sizeof(Token));
+-    pins->theToken->theType = END_OF_TOKENS;
+-    pins->Label = malloc(sizeof(CHAR) * (MAX_STR_LEN + 1));
+-    strcpy(pins->Label, label);
++    pins->theToken = allocate_token(token);
++}
++
++void Instruction_InitViaLabel(Instruction *pins, OpCode code, LPCSTR label)
++{
++    Instruction_InitViaToken(pins, code, NULL);
++    pins->Label = strdup(label);
++    if (!pins->Label)
++        borShutdown(1, "OpenBOR script label allocation failed.\n");
+ }
+ 
+ void Instruction_Init(Instruction *pins)
+ {
+-    memset(pins, 0, sizeof(Instruction));
+-    pins->theToken = malloc(sizeof(Token));
+-    memset(pins->theToken, 0, sizeof(Token));
+-    pins->theToken->theType = END_OF_TOKENS;
++    Instruction_InitViaToken(pins, 0, NULL);
++}
++
++void Instruction_CopyToken(const Instruction *pins, Token *target)
++{
++    target->theType = pins->theToken->theType;
++    target->theTextPosition = pins->theToken->theTextPosition;
++    target->charOffset = pins->theToken->charOffset;
++    strcpy(target->theSource, pins->theToken->theSource);
++}
++
++void Instruction_SetTokenSource(Instruction *pins, const char *source)
++{
++    const size_t length = strlen(source);
++    StoredToken *updated = realloc(pins->theToken, sizeof(*updated) + length + 1);
++    if (!updated)
++        borShutdown(1, "OpenBOR script token allocation failed.\n");
++    memcpy(updated->theSource, source, length + 1);
++    pins->theToken = updated;
+ }
+ 
+ void Instruction_Clear(Instruction *pins)
+--- a/engines/6391/source/scriptlib/Instruction.h
++++ b/engines/6391/source/scriptlib/Instruction.h
+@@ -21,6 +21,13 @@
+                       IMMEDIATE, DEFERRED, RET, CHECKARG, CLEAN, JUMPR, FUNCDECL, OPCODE_END
+                     } OpCode;
+ 
++typedef struct {
++    MY_TOKEN_TYPE theType;
++    TEXTPOS theTextPosition;
++    ULONG charOffset;
++    CHAR theSource[];
++} StoredToken;
++
+ #pragma pack(4)
+ 
+ typedef struct Instruction
+@@ -28,7 +35,7 @@
+     unsigned OpCode;
+     unsigned jumpTargetType;
+     unsigned step;
+-    Token *theToken;
++    StoredToken *theToken;
+     CHAR *Label;//[MAX_STR_LEN+1];
+     ScriptVariant *theVal;
+     ScriptVariant *theRef;
+@@ -49,6 +56,8 @@
+ void Instruction_InitViaLabel(Instruction *pins, OpCode code, LPCSTR label );
+ void Instruction_Init(Instruction *pins);
+ void Instruction_Clear(Instruction *pins);
++void Instruction_CopyToken(const Instruction *pins, Token *target);
++void Instruction_SetTokenSource(Instruction *pins, const char *source);
+ 
+ void Instruction_NewData(Instruction *pins);
+ void Instruction_ConvertConstant(Instruction *pins);
+--- a/engines/6391/source/scriptlib/Interpreter.c
++++ b/engines/6391/source/scriptlib/Interpreter.c
+@@ -417,7 +417,7 @@
+ {
+     int i, j, t, size;
+     Instruction *pInstruction = NULL;
+-    Token *pToken ;
++    StoredToken *pToken;
+     Symbol *pSymbol = NULL;
+     LPCSTR pLabel = NULL;
+     ScriptVariant *pSVar1 = NULL;
+--- a/engines/6391/source/scriptlib/Lexer.c
++++ b/engines/6391/source/scriptlib/Lexer.c
+@@ -25,7 +25,9 @@
+ {
+     ptoken->theTextPosition = ppToken->theTextPosition;
+     ptoken->charOffset = ppToken->charOffset;
+-    strncpy(ptoken->theSource, ppToken->theSource, MAX_TOKEN_LENGTH + 1);
++    const size_t n = strnlen(ppToken->theSource, MAX_TOKEN_LENGTH);
++    memcpy(ptoken->theSource, ppToken->theSource, n);
++    ptoken->theSource[n] = 0;
+ 
+     switch (ppToken->theType)
+     {
+--- a/engines/6391/source/scriptlib/List.c
++++ b/engines/6391/source/scriptlib/List.c
+@@ -23,14 +23,10 @@
+ #ifdef USE_STRING_HASHES
+ unsigned char strhash(const char *s)
+ {
+-    ptrdiff_t tmp = 0;
+-    const char *p = s;
+-    while(*p)
+-    {
+-        tmp += *p - 'A';
+-        p++;
+-    }
+-    return (size_t)tmp % 256;
++    unsigned hash = 2166136261u;
++    for (const unsigned char *byte = (const unsigned char *)s; *byte; ++byte)
++        hash = (hash ^ *byte) * 16777619u;
++    return (unsigned char)(hash ^ (hash >> 8) ^ (hash >> 16) ^ (hash >> 24));
+ }
+ 
+ /* add a single node to the hash list */
+--- a/engines/6391/source/scriptlib/Parser.c
++++ b/engines/6391/source/scriptlib/Parser.c
+@@ -158,6 +158,14 @@
+     List_InsertAfter(pparser->pIList, pInstruction, label);
+ }
+ 
++static void Parser_CopyInstructionToken(Parser *parser, OpCode code, const Instruction *source)
++{
++    Token token;
++    Instruction_CopyToken(source, &token);
++    Parser_AddInstructionViaToken(parser, code, &token, NULL);
++}
++
++
+ /******************************************************************************
+ *  AddInstruction -- This method creates a new CInstruction and adds it to the
+ *  instruction list.  It serves to simplify the parser code slightly, and to
+@@ -1255,8 +1263,8 @@
+             Parser_AddInstructionViaToken(pparser, FIELD, (Token *)NULL, NULL );
+         }
+ 
+-        Parser_AddInstructionViaToken(pparser, SAVE, pInstruction->theToken, NULL );
+-        Parser_AddInstructionViaToken(pparser, LOAD, pInstruction->theToken, NULL );
++        Parser_CopyInstructionToken(pparser, SAVE, pInstruction);
++        Parser_CopyInstructionToken(pparser, LOAD, pInstruction);
+         if (code == NOOP)
+         {
+             Instruction_Clear(pInstruction);
+@@ -1769,8 +1777,8 @@
+         Parser_Unary_expr(pparser );
+         pInstruction = (Instruction *)List_Retrieve(pparser->pIList);
+         Parser_AddInstructionViaToken(pparser, INC, (Token *)NULL, NULL );
+-        Parser_AddInstructionViaToken(pparser, SAVE, pInstruction->theToken, NULL );
+-        Parser_AddInstructionViaToken(pparser, LOAD, pInstruction->theToken, NULL );
++        Parser_CopyInstructionToken(pparser, SAVE, pInstruction);
++        Parser_CopyInstructionToken(pparser, LOAD, pInstruction);
+     }
+     else if (Parser_Check(pparser, TOKEN_DEC_OP ))
+     {
+@@ -1778,8 +1786,8 @@
+         Parser_Unary_expr( pparser);
+         pInstruction = (Instruction *)List_Retrieve(pparser->pIList);
+         Parser_AddInstructionViaToken(pparser, DEC, (Token *)NULL, NULL );
+-        Parser_AddInstructionViaToken(pparser, SAVE, pInstruction->theToken, NULL );
+-        Parser_AddInstructionViaToken(pparser, LOAD, pInstruction->theToken, NULL );
++        Parser_CopyInstructionToken(pparser, SAVE, pInstruction);
++        Parser_CopyInstructionToken(pparser, LOAD, pInstruction);
+     }
+     else if (Parser_Check(pparser, TOKEN_BITWISE_NOT ))
+     {
+@@ -1787,8 +1795,8 @@
+         Parser_Unary_expr( pparser);
+         pInstruction = (Instruction *)List_Retrieve(pparser->pIList);
+         Parser_AddInstructionViaToken(pparser, NEG, (Token *)NULL, NULL );
+-        Parser_AddInstructionViaToken(pparser, SAVE, pInstruction->theToken, NULL );
+-        Parser_AddInstructionViaToken(pparser, LOAD, pInstruction->theToken, NULL );
++        Parser_CopyInstructionToken(pparser, SAVE, pInstruction);
++        Parser_CopyInstructionToken(pparser, LOAD, pInstruction);
+     }
+     else if (Parser_Check(pparser, TOKEN_ADD ))
+     {
+@@ -1805,7 +1813,7 @@
+         {
+             //convert to negative constant
+             sprintf(buf, "-%s", pInstruction->theToken->theSource);
+-            strcpy(pInstruction->theToken->theSource, buf);
++            Instruction_SetTokenSource(pInstruction, buf);
+         }
+         else if(pInstruction->OpCode == CONSTSTR)
+         {
+@@ -1826,13 +1834,13 @@
+         {
+             int constvar = !(atoi(pInstruction->theToken->theSource));
+             sprintf(buf, "%d", constvar);
+-            strcpy(pInstruction->theToken->theSource, buf);
++            Instruction_SetTokenSource(pInstruction, buf);
+         }
+         else if(pInstruction->OpCode == CONSTSTR)
+         {
+             //convert to negative constant
+             sprintf(buf, "!%s", pInstruction->theToken->theSource);
+-            strcpy(pInstruction->theToken->theSource, buf);
++            Instruction_SetTokenSource(pInstruction, buf);
+         }
+         else
+         {
+@@ -1892,7 +1900,7 @@
+     {
+         //cache the token of the field source for assignment expressions.
+         pInstruction = (Instruction *)List_Retrieve(pparser->pIList);
+-        pparser->theFieldToken = *(pInstruction->theToken);
++        Instruction_CopyToken(pInstruction, &pparser->theFieldToken);
+ 
+         Parser_AddInstructionViaToken(pparser, FIELD, &(pparser->theNextToken), NULL );
+         Parser_Match(pparser);
+@@ -1904,19 +1912,19 @@
+     else if (Parser_Check(pparser, TOKEN_INC_OP ))
+     {
+         pInstruction = (Instruction *)List_Retrieve(pparser->pIList);
+-        Parser_AddInstructionViaToken(pparser, LOAD, pInstruction->theToken, NULL );
++        Parser_CopyInstructionToken(pparser, LOAD, pInstruction);
+         Parser_AddInstructionViaToken(pparser, INC, &(pparser->theNextToken), NULL );
+         Parser_Match(pparser);
+-        Parser_AddInstructionViaToken(pparser, SAVE, pInstruction->theToken, NULL );
++        Parser_CopyInstructionToken(pparser, SAVE, pInstruction);
+         Parser_Postfix_expr2(pparser );
+     }
+     else if (Parser_Check(pparser, TOKEN_DEC_OP ))
+     {
+         pInstruction = (Instruction *)List_Retrieve(pparser->pIList);
+-        Parser_AddInstructionViaToken(pparser, LOAD, pInstruction->theToken, NULL );
++        Parser_CopyInstructionToken(pparser, LOAD, pInstruction);
+         Parser_AddInstructionViaToken(pparser, DEC, &(pparser->theNextToken), NULL );
+         Parser_Match(pparser);
+-        Parser_AddInstructionViaToken(pparser, SAVE, pInstruction->theToken, NULL );
++        Parser_CopyInstructionToken(pparser, SAVE, pInstruction);
+         Parser_Postfix_expr2(pparser );
+     }
+     else if (Parser_Check(pparser, TOKEN_BITWISE_NOT ))
+@@ -1925,8 +1933,8 @@
+         Parser_Unary_expr(pparser );
+         pInstruction = (Instruction *)List_Retrieve(pparser->pIList);
+         Parser_AddInstructionViaToken(pparser, NEG, (Token *)NULL, NULL );
+-        Parser_AddInstructionViaToken(pparser, SAVE, pInstruction->theToken, NULL );
+-        Parser_AddInstructionViaToken(pparser, LOAD, pInstruction->theToken, NULL );
++        Parser_CopyInstructionToken(pparser, SAVE, pInstruction);
++        Parser_CopyInstructionToken(pparser, LOAD, pInstruction);
+     }
+     else if (ParserSet_Follow(&(pparser->theParserSet), postfix_expr2, pparser->theNextToken.theType )) {}
+     else
+--- a/engines/6391/source/preprocessorlib/pp_lexer.c
++++ b/engines/6391/source/preprocessorlib/pp_lexer.c
+@@ -365,187 +365,73 @@
+             (*plexer->pcurChar >= 'A' && *plexer->pcurChar <= 'Z') ||
+             ( !strncmp( plexer->pcurChar, "_", 1)));
+ 
+-    //Check the Identifier against current keywords
+-    if (!strcmp( plexer->theTokenSource, "auto"))
+-    {
+-        MAKETOKEN( PP_TOKEN_AUTO );
+-    }
+-    else if (!strcmp( plexer->theTokenSource, "break"))
+-    {
+-        MAKETOKEN( PP_TOKEN_BREAK );
+-    }
+-    else if (!strcmp( plexer->theTokenSource, "case"))
+-    {
+-        MAKETOKEN( PP_TOKEN_CASE );
+-    }
+-    else if (!strcmp( plexer->theTokenSource, "char"))
+-    {
+-        MAKETOKEN( PP_TOKEN_CHAR );
+-    }
+-    else if (!strcmp( plexer->theTokenSource, "const"))
+-    {
+-        MAKETOKEN( PP_TOKEN_CONST );
+-    }
+-    else if (!strcmp( plexer->theTokenSource, "continue"))
+-    {
+-        MAKETOKEN( PP_TOKEN_CONTINUE );
+-    }
+-    else if (!strcmp( plexer->theTokenSource, "default"))
+-    {
+-        MAKETOKEN( PP_TOKEN_DEFAULT );
+-    }
+-    else if (!strcmp( plexer->theTokenSource, "do"))
+-    {
+-        MAKETOKEN( PP_TOKEN_DO );
+-    }
+-    else if (!strcmp( plexer->theTokenSource, "double"))
+-    {
+-        MAKETOKEN( PP_TOKEN_DOUBLE );
+-    }
+-    else if (!strcmp( plexer->theTokenSource, "else"))
+-    {
+-        MAKETOKEN( PP_TOKEN_ELSE );
+-    }
+-    else if (!strcmp( plexer->theTokenSource, "enum"))
+-    {
+-        MAKETOKEN( PP_TOKEN_ENUM );
+-    }
+-    else if (!strcmp( plexer->theTokenSource, "extern"))
+-    {
+-        MAKETOKEN( PP_TOKEN_EXTERN );
+-    }
+-    else if (!strcmp( plexer->theTokenSource, "float"))
+-    {
+-        MAKETOKEN( PP_TOKEN_FLOAT );
+-    }
+-    else if (!strcmp( plexer->theTokenSource, "for"))
+-    {
+-        MAKETOKEN( PP_TOKEN_FOR );
+-    }
+-    else if (!strcmp( plexer->theTokenSource, "goto"))
+-    {
+-        MAKETOKEN( PP_TOKEN_GOTO );
+-    }
+-    else if (!strcmp( plexer->theTokenSource, "if"))
+-    {
+-        MAKETOKEN( PP_TOKEN_IF );
+-    }
+-    else if (!strcmp( plexer->theTokenSource, "int"))
+-    {
+-        MAKETOKEN( PP_TOKEN_INT );
+-    }
+-    else if (!strcmp( plexer->theTokenSource, "long"))
+-    {
+-        MAKETOKEN( PP_TOKEN_LONG );
+-    }
+-    else if (!strcmp( plexer->theTokenSource, "register"))
+-    {
+-        MAKETOKEN( PP_TOKEN_REGISTER );
+-    }
+-    else if (!strcmp( plexer->theTokenSource, "return"))
+-    {
+-        MAKETOKEN( PP_TOKEN_RETURN );
+-    }
+-    else if (!strcmp( plexer->theTokenSource, "short"))
+-    {
+-        MAKETOKEN( PP_TOKEN_SHORT );
+-    }
+-    else if (!strcmp( plexer->theTokenSource, "signed"))
+-    {
+-        MAKETOKEN( PP_TOKEN_SIGNED );
+-    }
+-    else if (!strcmp( plexer->theTokenSource, "sizeof"))
+-    {
+-        MAKETOKEN( PP_TOKEN_SIZEOF );
+-    }
+-    else if (!strcmp( plexer->theTokenSource, "static"))
+-    {
+-        MAKETOKEN( PP_TOKEN_STATIC );
+-    }
+-    else if (!strcmp( plexer->theTokenSource, "struct"))
+-    {
+-        MAKETOKEN( PP_TOKEN_STRUCT );
+-    }
+-    else if (!strcmp( plexer->theTokenSource, "switch"))
+-    {
+-        MAKETOKEN( PP_TOKEN_SWITCH );
+-    }
+-    else if (!strcmp( plexer->theTokenSource, "typedef"))
+-    {
+-        MAKETOKEN( PP_TOKEN_TYPEDEF );
+-    }
+-    else if (!strcmp( plexer->theTokenSource, "union"))
+-    {
+-        MAKETOKEN( PP_TOKEN_UNION );
+-    }
+-    else if (!strcmp( plexer->theTokenSource, "unsigned"))
+-    {
+-        MAKETOKEN( PP_TOKEN_UNSIGNED );
+-    }
+-    else if (!strcmp( plexer->theTokenSource, "void"))
+-    {
+-        MAKETOKEN( PP_TOKEN_VOID );
+-    }
+-    else if (!strcmp( plexer->theTokenSource, "volatile"))
+-    {
+-        MAKETOKEN( PP_TOKEN_VOLATILE );
+-    }
+-    else if (!strcmp( plexer->theTokenSource, "while"))
+-    {
+-        MAKETOKEN( PP_TOKEN_WHILE );
+-    }
+-    else if (!strcmp( plexer->theTokenSource, "include"))
+-    {
+-        MAKETOKEN( PP_TOKEN_INCLUDE );
+-    }
+-    else if (!strcmp( plexer->theTokenSource, "import"))
+-    {
+-        MAKETOKEN( PP_TOKEN_IMPORT );
+-    }
+-    else if (!strcmp( plexer->theTokenSource, "define"))
+-    {
+-        MAKETOKEN( PP_TOKEN_DEFINE );
+-    }
+-    else if (!strcmp( plexer->theTokenSource, "undef"))
+-    {
+-        MAKETOKEN( PP_TOKEN_UNDEF );
+-    }
+-    else if (!strcmp( plexer->theTokenSource, "pragma"))
+-    {
+-        MAKETOKEN( PP_TOKEN_PRAGMA );
+-    }
+-    else if (!strcmp( plexer->theTokenSource, "ifdef"))
+-    {
+-        MAKETOKEN( PP_TOKEN_IFDEF );
+-    }
+-    else if (!strcmp( plexer->theTokenSource, "ifndef"))
+-    {
+-        MAKETOKEN( PP_TOKEN_IFNDEF );
+-    }
+-    else if (!strcmp( plexer->theTokenSource, "elif"))
+-    {
+-        MAKETOKEN( PP_TOKEN_ELIF );
+-    }
+-    else if (!strcmp( plexer->theTokenSource, "endif"))
+-    {
+-        MAKETOKEN( PP_TOKEN_ENDIF );
+-    }
+-    else if (!strcmp( plexer->theTokenSource, "defined"))
+-    {
+-        MAKETOKEN( PP_TOKEN_DEFINED );
+-    }
+-    else if (!strcmp( plexer->theTokenSource, "warning"))
+-    {
+-        MAKETOKEN( PP_TOKEN_WARNING );
+-    }
+-    else if (!strcmp( plexer->theTokenSource, "error"))
+-    {
+-        MAKETOKEN( PP_TOKEN_ERROR_TEXT );
+-    } // this is completely different from PP_TOKEN_ERROR!
+-    else
+-    {
+-        MAKETOKEN( PP_TOKEN_IDENTIFIER );
+-    }
++    static const struct {
++        const char *name;
++        PP_TOKEN_TYPE type;
++    } keywords[] = {
++        {"auto", PP_TOKEN_AUTO},
++        {"break", PP_TOKEN_BREAK},
++        {"case", PP_TOKEN_CASE},
++        {"char", PP_TOKEN_CHAR},
++        {"const", PP_TOKEN_CONST},
++        {"continue", PP_TOKEN_CONTINUE},
++        {"default", PP_TOKEN_DEFAULT},
++        {"define", PP_TOKEN_DEFINE},
++        {"defined", PP_TOKEN_DEFINED},
++        {"do", PP_TOKEN_DO},
++        {"double", PP_TOKEN_DOUBLE},
++        {"elif", PP_TOKEN_ELIF},
++        {"else", PP_TOKEN_ELSE},
++        {"endif", PP_TOKEN_ENDIF},
++        {"enum", PP_TOKEN_ENUM},
++        {"error", PP_TOKEN_ERROR_TEXT},
++        {"extern", PP_TOKEN_EXTERN},
++        {"float", PP_TOKEN_FLOAT},
++        {"for", PP_TOKEN_FOR},
++        {"goto", PP_TOKEN_GOTO},
++        {"if", PP_TOKEN_IF},
++        {"ifdef", PP_TOKEN_IFDEF},
++        {"ifndef", PP_TOKEN_IFNDEF},
++        {"import", PP_TOKEN_IMPORT},
++        {"include", PP_TOKEN_INCLUDE},
++        {"int", PP_TOKEN_INT},
++        {"long", PP_TOKEN_LONG},
++        {"pragma", PP_TOKEN_PRAGMA},
++        {"register", PP_TOKEN_REGISTER},
++        {"return", PP_TOKEN_RETURN},
++        {"short", PP_TOKEN_SHORT},
++        {"signed", PP_TOKEN_SIGNED},
++        {"sizeof", PP_TOKEN_SIZEOF},
++        {"static", PP_TOKEN_STATIC},
++        {"struct", PP_TOKEN_STRUCT},
++        {"switch", PP_TOKEN_SWITCH},
++        {"typedef", PP_TOKEN_TYPEDEF},
++        {"undef", PP_TOKEN_UNDEF},
++        {"union", PP_TOKEN_UNION},
++        {"unsigned", PP_TOKEN_UNSIGNED},
++        {"void", PP_TOKEN_VOID},
++        {"volatile", PP_TOKEN_VOLATILE},
++        {"warning", PP_TOKEN_WARNING},
++        {"while", PP_TOKEN_WHILE},
++    };
++    size_t first = 0;
++    size_t end = sizeof(keywords) / sizeof(keywords[0]);
++    PP_TOKEN_TYPE type = PP_TOKEN_IDENTIFIER;
++    while (first < end)
++    {
++        const size_t index = first + (end - first) / 2;
++        const int order = strcmp(plexer->theTokenSource, keywords[index].name);
++        if (!order)
++        {
++            type = keywords[index].type;
++            break;
++        }
++        if (order < 0)
++            end = index;
++        else
++            first = index + 1;
++    }
++    MAKETOKEN(type);
+ 
+     return S_OK;
+ }

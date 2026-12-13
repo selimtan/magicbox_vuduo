@@ -1,0 +1,44 @@
+--- a/src/burner/libretro/libretro.cpp
++++ b/src/burner/libretro/libretro.cpp
+@@ -1840,11 +1840,21 @@
+    }
+ }
+ 
++static uint8_t *(*mbAcquireCps1Frame)(unsigned, unsigned);
++
++extern "C" void magicboxBindDirectCps1Frame(uint8_t *(*acquire)(unsigned, unsigned))
++{
++   mbAcquireCps1Frame = acquire;
++}
++
+ void retro_run(void)
+ {
+    int width, height;
+    BurnDrvGetFullSize(&width, &height);
+    pBurnDraw = (uint8_t*)g_fba_frame;
++   if (mbAcquireCps1Frame && (!display_rotated || hw_rotate_enabled))
++      if (auto *slot = mbAcquireCps1Frame(width, height))
++         pBurnDraw = slot;
+    nBurnPitch = width * sizeof(uint16_t);
+    nSkipFrame = 0;
+ 
+@@ -1890,7 +1900,9 @@
+       update_audio_latency = false;
+    }
+ 
+-   MB8Ready=0;MB8Enabled=mbIndexedVideo&&(!display_rotated||hw_rotate_enabled);
++   MB8Ready = 0;
++   // A direct RGB frame bypasses the indexed trial and its overflow redraw.
++   MB8Enabled = pBurnDraw == reinterpret_cast<uint8_t *>(g_fba_frame) && mbIndexedVideo && (!display_rotated || hw_rotate_enabled);
+    nCurrentFrame++;
+    BurnDrvFrame();
+ 
+@@ -1898,7 +1910,7 @@
+    {
+       if (!nSkipFrame) {
+          if(MB8Ready)mbIndexedVideo(MB8Pixels,width,height,width,MB8Argb,MB8Colors);
+-         else video_cb(g_fba_frame, width, height, nBurnPitch);
++         else video_cb(pBurnDraw, width, height, nBurnPitch);
+       }
+       else
+          video_cb(NULL, width, height, nBurnPitch);

@@ -15,6 +15,9 @@
 #include <stack>
 #include <list>
 #include <vector>
+#include <future>
+#include <atomic>
+#include <memory>
 
 #include <string>
 #include <lib/base/elock.h>
@@ -40,6 +43,7 @@ struct gOpcode
 		fillRegion,
 		clear,
 		blit,
+		previewFrame,
 		gradient,
 		rectangle,
 
@@ -75,6 +79,7 @@ struct gOpcode
 		incrementSpinner,
 
 		shutdown,
+		externalDisplay,
 
 		setCompositing,
 		sendShow,
@@ -135,6 +140,13 @@ struct gOpcode
 			eRect clip;
 		} *blit;
 
+		struct ppreviewFrame
+		{
+			ePtr<gPixmap> pixmap;
+			eRect position;
+			std::shared_ptr<std::atomic<bool>> active;
+		} *previewFrame;
+
 		struct pgradient
 		{
 			std::vector<gRGB> colors;
@@ -192,6 +204,7 @@ struct gOpcode
 		} *setOffset;
 
 		gCompositingData *setCompositing;
+		std::promise<int> *externalDisplay;
 
 		struct psetShowHideInfo
 		{
@@ -253,12 +266,17 @@ class gRC : public iObject, public sigc::trackable
 	ePtr<gCompositingData> m_compositing;
 
 	int m_prev_idle_count;
+	bool m_externalDisplaySuspended = false;
+	int m_externalSpinnerOnOff = 1;
 
 public:
 	gRC();
 	virtual ~gRC();
 
 	void submit(const gOpcode &o);
+	// Completes after all preceding render commands and their GPU work.
+	int suspendForExternalDisplay();
+	void resumeAfterExternalDisplay();
 
 	sigc::signal<void()> notify;
 
@@ -409,6 +427,8 @@ protected:
 
 public:
 	virtual void exec(const gOpcode *opcode);
+	void presentPreviewFrame(const ePtr<gPixmap> &frame, const eRect &position,
+							 const std::shared_ptr<std::atomic<bool>> &active);
 	gDC(gPixmap *pixmap);
 	gDC();
 	virtual ~gDC();

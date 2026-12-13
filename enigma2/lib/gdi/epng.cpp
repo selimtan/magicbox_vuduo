@@ -199,16 +199,12 @@ int loadJPG(ePtr<gPixmap> &result, const char *filename, int cached)
 	return loadJPG(result, filename, ePtr<gPixmap>(), cached);
 }
 
-int loadJPG(ePtr<gPixmap> &result, const char *filename, ePtr<gPixmap> alpha, int cached)
+static int decodeJPG(ePtr<gPixmap> &result, FILE *infile, ePtr<gPixmap> alpha, const char *cacheKey, eSize limit = {})
 {
-	if (cached && (result = PixmapCache::Get(filename)))
-		return 0;
-
 	struct jpeg_decompress_struct cinfo = {};
 	struct my_error_mgr jerr = {};
 	JSAMPARRAY buffer;
 	int row_stride;
-	CFile infile(filename, "rb");
 	result = 0;
 
 	if (alpha)
@@ -232,8 +228,26 @@ int loadJPG(ePtr<gPixmap> &result, const char *filename, ePtr<gPixmap> alpha, in
 	jpeg_create_decompress(&cinfo);
 	jpeg_stdio_src(&cinfo, infile);
 	(void) jpeg_read_header(&cinfo, TRUE);
+	if (!limit.isEmpty() && (cinfo.image_width > static_cast<unsigned>(limit.width()) ||
+							cinfo.image_height > static_cast<unsigned>(limit.height())))
+	{
+		jpeg_destroy_decompress(&cinfo);
+		return -1;
+	}
 	cinfo.out_color_space = JCS_RGB;
-	cinfo.scale_denom = 1;
+	const bool motionFrame = !limit.isEmpty();
+	bool packed = false;
+	if (motionFrame)
+	{
+		cinfo.dct_method = JDCT_FASTEST;
+		cinfo.do_fancy_upsampling = FALSE;
+		cinfo.scale_num = 3;
+		cinfo.scale_denom = 4;
+#ifdef JCS_ALPHA_EXTENSIONS
+		cinfo.out_color_space = JCS_EXT_BGRA;
+		packed = true;
+#endif
+	}
 
 	(void) jpeg_start_decompress(&cinfo);
 
@@ -253,14 +267,20 @@ int loadJPG(ePtr<gPixmap> &result, const char *filename, ePtr<gPixmap> alpha, in
 		}
 	}
 
-	result = new gPixmap(cinfo.output_width, cinfo.output_height, grayscale ? 8 : 32, cached ? PixmapCache::PixmapDisposed : NULL);
+	result = new gPixmap(cinfo.output_width, cinfo.output_height, grayscale ? 8 : 32,
+		cacheKey ? PixmapCache::PixmapDisposed : NULL, motionFrame ? gPixmap::accelAlways : gPixmap::accelAuto);
 
 	row_stride = cinfo.output_width * cinfo.output_components;
-	buffer = (*cinfo.mem->alloc_sarray)((j_common_ptr) &cinfo, JPOOL_IMAGE, row_stride, 1);
+	buffer = packed ? nullptr : (*cinfo.mem->alloc_sarray)((j_common_ptr) &cinfo, JPOOL_IMAGE, row_stride, 1);
 	while (cinfo.output_scanline < cinfo.output_height) {
 		int y = cinfo.output_scanline;
-		(void) jpeg_read_scanlines(&cinfo, buffer, 1);
 		unsigned char *dst = ((unsigned char*)result->surface->data) + result->surface->stride * y;
+		if (packed)
+		{
+			(void) jpeg_read_scanlines(&cinfo, &dst, 1);
+			continue;
+		}
+		(void) jpeg_read_scanlines(&cinfo, buffer, 1);
 		unsigned char *src = (unsigned char*)buffer[0];
 		unsigned char *palpha = alpha ? ((unsigned char*)alpha->surface->data + alpha->surface->stride * y) : 0;
 		if (grayscale)
@@ -292,12 +312,29 @@ int loadJPG(ePtr<gPixmap> &result, const char *filename, ePtr<gPixmap> alpha, in
 		}
 	}
 
-	if (cached)
-		PixmapCache::Set(filename, result);
+	if (cacheKey)
+		PixmapCache::Set(cacheKey, result);
 
 	(void) jpeg_finish_decompress(&cinfo);
 	jpeg_destroy_decompress(&cinfo);
 	return 0;
+}
+
+int loadJPG(ePtr<gPixmap> &result, const char *filename, ePtr<gPixmap> alpha, int cached)
+{
+	if (cached && (result = PixmapCache::Get(filename)))
+		return 0;
+	CFile infile(filename, "rb");
+	return decodeJPG(result, infile, alpha, cached ? filename : nullptr);
+}
+
+int loadJPGBuffer(ePtr<gPixmap> &result, const unsigned char *data, size_t size, eSize limit)
+{
+	auto *infile = fmemopen(const_cast<unsigned char *>(data), size, "rb");
+	const int status = decodeJPG(result, infile, {}, nullptr, limit);
+	if (infile)
+		fclose(infile);
+	return status;
 }
 
 static int savePNGto(FILE *fp, gPixmap *pixmap)

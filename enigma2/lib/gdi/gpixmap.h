@@ -226,6 +226,11 @@ public:
 
 	gUnmanagedSurface *surface;
 
+	// A streaming producer may reuse a pool entry only after the render
+	// queue has released it. Other threads can release, but only its owner
+	// may acquire new references after this check.
+	bool isSoleOwner() const { return static_cast<int>(ref) == 1; }
+
 	inline bool needClut() const { return surface && surface->bpp <= 8; }
 #endif
 	virtual ~gPixmap();

@@ -1,0 +1,18 @@
+--- a/frontend.cpp
++++ b/frontend.cpp
+@@ -710,6 +710,15 @@
+                 "magicbox-game-snes-static-pal-theme-unoffset";
+             execv(live.c_str(), argv);
+         }
++        const bool staticPalPrime = palProfile == SnesProfile::PalRefill &&
++            cartridgeIdentity == "28726275ad99c6eecb08861ac06962d0bda8be6464272162d1ff458e8d76c9f7";
++        if (normalSnes && staticPalPrime) {
++            const auto installed = requestedCore.parent_path() / "magicbox-game-snes-static-pal-prime-goal";
++            execv(installed.c_str(), argv);
++            const auto live = content.parent_path().parent_path().parent_path() / ".snes-runtime" /
++                "magicbox-game-snes-static-pal-prime-goal";
++            execv(live.c_str(), argv);
++        }
+         if (normalSnes && ntscProfile == SnesProfile::NtscStaticCartridge) {
+             const auto name = "magicbox-game-snes-cartridge-" + cartridgeIdentity;
+             const auto installed = requestedCore.parent_path() / name;

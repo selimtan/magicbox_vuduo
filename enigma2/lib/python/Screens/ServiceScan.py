@@ -37,7 +37,7 @@ class ServiceScan(Screen):
 	def ok(self):
 		print("ok")
 		if self["scan"].isDone():
-			if self.currentInfobar.__class__.__name__ in ("InfoBar", "MagicBoxHome"):
+			if self.currentInfobar.__class__.__name__ == "InfoBar":
 				selectedService = self["servicelist"].getCurrentSelection()
 				if selectedService and self.currentServiceList is not None:
 					self.currentServiceList.setTvMode()
@@ -62,7 +62,7 @@ class ServiceScan(Screen):
 		self.exit(True)
 
 	def exit(self, returnValue):
-		if self.currentInfobar.__class__.__name__ in ("InfoBar", "MagicBoxHome"):
+		if self.currentInfobar.__class__.__name__ == "InfoBar":
 			self.close(returnValue)
 		self.close()
 

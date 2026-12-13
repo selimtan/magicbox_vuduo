@@ -3,6 +3,7 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <sys/ioctl.h>
+#include <cerrno>
 
 #include <lib/gdi/esize.h>
 #include <lib/base/init.h>
@@ -58,13 +59,25 @@ void eLCD::unlock()
 }
 
 #ifdef HAVE_TEXTLCD
+bool eLCD::writeText(const std::string &text) const
+{
+	if (lcdfd < 0)
+		return false;
+	ssize_t written;
+	do {
+		written = ::write(lcdfd, text.data(), text.size());
+	} while (written < 0 && errno == EINTR);
+	// The Duo driver can include its trailing terminator in the result.
+	return written >= 0 && static_cast<size_t>(written) >= text.size();
+}
+
 void eLCD::renderText(ePoint start, const char *text)
 {
 	if (lcdfd >= 0 && start.y() < 5)
 	{
 		std::string message = text;
 		message = replace_all(message, "\n", " ");
-		if (::write(lcdfd, message.c_str(), message.size()) == -1)
+		if (!writeText(message))
 		{
 			eDebug("[eLCD] renderText %s failed (%m)", text);
 		}

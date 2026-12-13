@@ -1,0 +1,31 @@
+--- a/frontend.cpp
++++ b/frontend.cpp
+@@ -332,7 +332,7 @@
+     void start(double requestedRate,double fps,bool adapt) {
+         sourceRate = requestedRate;
+         trimRate = !adapt && fps >= 55.0 ? requestedRate : 0;
+-        adaptClock=adapt;targetPeriods=fps >= 55.0 ? 26 : 12;sourceClock.configure(requestedRate,fps);
++        adaptClock=adapt;targetPeriods=fps >= 55.0 ? 29 : 12;sourceClock.configure(requestedRate,fps);
+ 
+         library = dlopen("libasound.so.2", RTLD_NOW | RTLD_LOCAL);
+         if (!library) { shared->audioError.store(1); return; }
+@@ -402,7 +402,7 @@
+             if (trimRate && shared->pcmState.load() == 3) {
+                 const double target = periodFrames * targetPeriods;
+                 const double depth = shared->queuedAudioFrames.load();
+-                const double low = std::clamp(-0.03 - 0.04 * (13.0 - depth / periodFrames) / 6.0, -0.07, -0.03);
++                const double low = std::clamp(-0.03 - 0.04 * (20.0 - depth / periodFrames) / 6.0, -0.07, -0.03);
+                 const double adjustment = std::clamp(0.12 * (depth - target) / target, low, 0.005);
+                 sourceRate += (trimRate * (1 + adjustment) - sourceRate) * 0.25;
+                 resampler.rate(sourceRate, deviceRate);
+--- a/magicbox_async_display.h
++++ b/magicbox_async_display.h
+@@ -33,7 +33,7 @@
+  const unsigned capacity,prefill;
+ #ifdef MB_ASYNC_RGB565_TRANSFER
+  static constexpr unsigned DeepPrefill=12, DeepPacedCapacity=14;
+- static constexpr unsigned StartupPrefill=22, StartupCapacity=24;
++ static constexpr unsigned StartupPrefill=30, StartupCapacity=32;
+  Slot slots[StartupCapacity];
+ #else
+  Slot slots[DefaultPacedCapacity];

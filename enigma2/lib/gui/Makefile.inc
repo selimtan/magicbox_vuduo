@@ -1,11 +1,25 @@
 noinst_LIBRARIES += gui/libenigma_gui.a
-EXTRA_DIST += magicbox/model.h magicbox/tkgs.h magicbox/tkgsstore.h magicbox/curltransfer.h
+EXTRA_DIST += magicbox/model.h magicbox/tkgs.h magicbox/tkgsstore.h magicbox/curltransfer.h magicbox/config.h magicbox/nativeconfig.h magicbox/playback.h magicbox/application.h magicbox/control.h magicbox/command.h magicbox/recordings.h magicbox/images.h \
+	magicbox/backup.h magicbox/frontpanel.h magicbox/gamecatalog.h magicbox/gameprotocol.h magicbox/gamepad.h magicbox/gamepaddetect.h magicbox/gamepadmapping.h magicbox/resume.h magicbox/utf8.h magicbox/keyboard.h magicbox/schedule.h
 
 gui_libenigma_gui_a_SOURCES = \
 	gui/emagicbox.cpp \
+	gui/emagicboxgame.cpp \
+	gui/emagicboxgamepad.cpp \
 	gui/emagicboxframe.cpp \
+	gui/emagicboxpanel.cpp \
 	gui/emagicboximages.cpp \
 	magicbox/model.cpp \
+	magicbox/config.cpp \
+	magicbox/frontpanel.cpp \
+	magicbox/playback.cpp \
+	magicbox/application.cpp \
+	magicbox/control.cpp \
+	magicbox/command.cpp \
+	magicbox/recordings.cpp \
+	magicbox/images.cpp \
+	magicbox/backup.cpp \
+	magicbox/resume.cpp \
 	magicbox/tkgs.cpp \
 	magicbox/tkgsstore.cpp \
 	gui/ebutton.cpp \
@@ -32,9 +46,12 @@ gui_libenigma_gui_a_SOURCES = \
 guiincludedir = $(pkgincludedir)/lib/gui
 guiinclude_HEADERS = \
 	gui/emagicbox.h \
+	gui/emagicboxgame.h \
+	gui/emagicboxgamepad.h \
 	gui/emagicboxdrawing.h \
 	gui/emagicboxkeys.h \
 	gui/emagicboxframe.h \
+	gui/emagicboxpanel.h \
 	gui/emagicboximages.h \
 	gui/ebutton.h \
 	gui/ecanvas.h \

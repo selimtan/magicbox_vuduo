@@ -1,0 +1,180 @@
+Subject: [PATCH] Run Mega Drive cartridges through the native computer frontend
+Upstream-Status: Inappropriate [Magic Box runtime]
+
+--- a/frontend.cpp
++++ b/frontend.cpp
+@@ -5,9 +5,12 @@
+ #include "gameprotocol.h"
+ #include "gamepad.h"
+ #include "core-video.h"
+-#if defined(MAGICBOX_SNES) && !defined(MB_ASYNC_RGB565_TRANSFER)
++#if (defined(MAGICBOX_SNES) || defined(MAGICBOX_MEGADRIVE)) && !defined(MB_ASYNC_RGB565_TRANSFER)
+ #define MB_ASYNC_RGB565_TRANSFER
+ #endif
++#if defined(MAGICBOX_SNES) || defined(MAGICBOX_MEGADRIVE)
++#define MB_CARTRIDGE_RUNTIME
++#endif
+ #include "magicbox_async_display.h"
+ #include "magicbox_resample.h"
+ #ifdef MAGICBOX_OPENBOR
+@@ -171,14 +174,16 @@
+     }
+     return SnesProfile::None;
+ }
++#endif
+ 
++#ifdef MB_CARTRIDGE_RUNTIME
+ class CartridgeSave {
+     std::filesystem::path path;
+     uint8_t *memory;
+     std::vector<uint8_t> original;
+ public:
+-    CartridgeSave(const std::string &save, const std::string &rom, void *data, size_t size)
+-        : path(std::filesystem::path(save) / "SNES" /
++    CartridgeSave(const std::string &save, const char *system, const std::string &rom, void *data, size_t size)
++        : path(std::filesystem::path(save) / system /
+                (std::filesystem::path(rom).filename().string() + ".srm")),
+           memory(static_cast<uint8_t *>(data)) {
+         if (!memory || !size) return;
+@@ -198,7 +203,7 @@
+         std::filesystem::create_directories(path.parent_path());
+         auto temporary = path.string() + ".XXXXXX";
+         int fd = mkstemp(&temporary[0]);
+-        if (fd < 0) throw std::runtime_error("SNES kaydı oluşturulamadı.");
++        if (fd < 0) throw std::runtime_error("Kartuş kaydı oluşturulamadı.");
+         size_t written = 0;
+         while (written < original.size()) {
+             const auto count = write(fd, memory + written, original.size() - written);
+@@ -210,7 +215,7 @@
+         const bool closed = close(fd) == 0;
+         if (synced && closed && rename(temporary.c_str(), path.c_str()) == 0) return;
+         unlink(temporary.c_str());
+-        throw std::runtime_error("SNES kaydı yazılamadı.");
++        throw std::runtime_error("Kartuş kaydı yazılamadı.");
+     }
+ };
+ #endif
+@@ -587,6 +592,8 @@
+ 
+ #ifdef MAGICBOX_SNES
+         const char *defaultSystemDirectory = "/usr/share/magicbox/games/bios/snes";
++#elif defined(MAGICBOX_MEGADRIVE)
++        const char *defaultSystemDirectory = "/usr/share/magicbox/games/bios/megadrive";
+ #else
+         const char *defaultSystemDirectory = "/usr/share/magicbox/games/bios/amiga";
+ #endif
+@@ -619,6 +626,17 @@
+         pthread_attr_destroy(&workerAttributes);
+         if (stackError) throw std::runtime_error("OpenBOR iş parçacığı yığını ayarlanamadı.");
+         const MagicBoxStart::Profile bootProfile;
++#elif defined(MAGICBOX_MEGADRIVE)
++        const MagicBoxStart::Profile bootProfile;
++        variables["picodrive_frameskip"] = "disabled";
++        variables["picodrive_input1"] = "6 button pad";
++        variables["picodrive_input2"] = "6 button pad";
++#if defined(MAGICBOX_MEGADRIVE_PACED) || defined(MAGICBOX_MEGADRIVE_FLOOR)
++        variables["picodrive_sound_rate"] = "32000";
++#endif
++#ifdef MAGICBOX_MEGADRIVE_PACED
++        variables["picodrive_renderer"] = "good";
++#endif
+ #elif defined(MAGICBOX_AMIGA_WHDLOAD)
+         variables["puae_video_resolution"] = "lores";
+         variables["puae_video_vresolution"] = "single";
+@@ -781,7 +799,7 @@
+         CORE(retro_set_audio_sample_batch); CORE(retro_set_input_poll); CORE(retro_set_input_state);
+         CORE(retro_get_system_info); CORE(retro_init); CORE(retro_deinit); CORE(retro_get_system_av_info); CORE(retro_load_game);
+         CORE(retro_unload_game); CORE(retro_run);
+-#ifdef MAGICBOX_SNES
++#ifdef MB_CARTRIDGE_RUNTIME
+         CORE(retro_get_memory_data); CORE(retro_get_memory_size);
+ #else
+         CORE(retro_serialize_size); CORE(retro_serialize); CORE(retro_unserialize);
+@@ -811,8 +829,13 @@
+             throw std::runtime_error("ROM seti çekirdekle eşleşmiyor veya gerekli BIOS eksik.");
+ #endif
+         }
++#ifdef MB_CARTRIDGE_RUNTIME
+ #ifdef MAGICBOX_SNES
+-        CartridgeSave save(saveDirectory, rom, retro_get_memory_data(RETRO_MEMORY_SAVE_RAM),
++        const char *cartridgeSaveDirectory = "SNES";
++#else
++        const char *cartridgeSaveDirectory = "Mega Drive";
++#endif
++        CartridgeSave save(saveDirectory, cartridgeSaveDirectory, rom, retro_get_memory_data(RETRO_MEMORY_SAVE_RAM),
+                            retro_get_memory_size(RETRO_MEMORY_SAVE_RAM));
+ #else
+         retro_run();frameAudio.clear(); // Finish the cold reset before restoring a prepared screen.
+@@ -821,7 +844,7 @@
+         if (av.timing.fps < 1 || av.timing.fps > 120) throw std::runtime_error("Geçersiz oyun zamanlaması.");
+         shared->fps1000.store(av.timing.fps * 1000);
+         shared->aspect1000.store((av.geometry.aspect_ratio > 0 ? av.geometry.aspect_ratio : 4.0 / 3.0) * 1000);
+-#ifdef MAGICBOX_SNES
++#ifdef MB_CARTRIDGE_RUNTIME
+         const auto &profile = bootProfile;
+ #else
+         MagicBoxStart::Cache initial(saveDirectory,rom,coreIdentity,systemDirectory,retro_serialize_size());
+@@ -871,7 +894,22 @@
+         else if (refillQueue) audioPeriods = palTiming || trimNtscClock || videoProfile == SnesProfile::NtscRefillPcm ? 12 : 10;
+         const double audioFeedbackGain = fastPcm ? 0.12 : (trimNtscClock ? 0.03 : 0.0);
+         audio->start(audioRate, playbackFps, adaptAudioClock, audioPeriods, audioFeedbackGain);
++#elif defined(MAGICBOX_MEGADRIVE)
++        // Preserve the cartridge region and leave headroom for the 50-frame
++        // floor on PAL carts. Keep PCM aligned with the presentation clock.
++#if defined(MAGICBOX_MEGADRIVE_PACED) || defined(MAGICBOX_MEGADRIVE_FLOOR)
++        const double playbackFps = 52.0;
+ #else
++        const double playbackFps = av.timing.fps == 50 ? 51.0 : 59.9;
++#endif
++        const double audioRate = av.timing.sample_rate * playbackFps / av.timing.fps;
++#ifdef MAGICBOX_MEGADRIVE_FLOOR
++        constexpr unsigned audioPeriods = 12;
++#else
++        constexpr unsigned audioPeriods = 8;
++#endif
++        audio->start(audioRate, playbackFps, false, audioPeriods, 0.03);
++#else
+         const double playbackFps = av.timing.fps;
+         audio->start(av.timing.sample_rate, playbackFps, adaptAudioClock);
+ #endif
+@@ -883,7 +921,13 @@
+         else if (bufferedNtsc || deepPal) reserve = MBAsyncDisplay::Reserve::Deep;
+         directDisplay=std::make_unique<MBAsyncDisplay>(adjustedPal || bufferedNtsc || refillQueue ? playbackFps : 0.0,
+                                                      reserve);
++#elif defined(MAGICBOX_MEGADRIVE)
++#if defined(MAGICBOX_MEGADRIVE_PACED) || defined(MAGICBOX_MEGADRIVE_FLOOR)
++        directDisplay = std::make_unique<MBAsyncDisplay>(playbackFps, MBAsyncDisplay::Reserve::Refill);
+ #else
++        directDisplay = std::make_unique<MBAsyncDisplay>(playbackFps, MBAsyncDisplay::Reserve::Deep);
++#endif
++#else
+         directDisplay=std::make_unique<MBAsyncDisplay>();
+ #endif
+         pads.poll();
+@@ -898,7 +942,7 @@
+         auto start = Clock::now(), next = start;
+         const auto period = std::chrono::nanoseconds(static_cast<long long>(1000000000.0 / playbackFps));
+         while (!interrupted && !shared->stop.load()) {
+-#ifndef MAGICBOX_SNES
++#ifndef MB_CARTRIDGE_RUNTIME
+             const auto initialRequest=std::filesystem::path(path).parent_path()/"initial.save";
+             if(std::filesystem::exists(initialRequest)) {
+                 bool stored=initial.store(retro_serialize);
+@@ -926,6 +970,8 @@
+ #ifdef MAGICBOX_SNES
+             // This profile uses the bounded display FIFO as producer backpressure.
+             if (refillQueue) continue;
++#elif defined(MAGICBOX_MEGADRIVE)
++            continue; // The bounded FIFO paces production against hardware presentation.
+ #endif
+             next += period;
+             if (Clock::now() < next) std::this_thread::sleep_until(next);
+@@ -933,7 +979,7 @@
+         }
+         directDisplay->sync();
+         fprintf(stderr,"GAME_FIFO_DRAINED frames=%u video=%u\n",shared->frames.load(),shared->videoFrames.load());
+-#ifdef MAGICBOX_SNES
++#ifdef MB_CARTRIDGE_RUNTIME
+         save.store();
+ #endif
+         retro_unload_game(); retro_deinit(); result = 0;

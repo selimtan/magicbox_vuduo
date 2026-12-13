@@ -1,7 +1,6 @@
 installdir = $(pkglibdir)/python/Tools
 
 install_PYTHON = \
-	MagicBoxPages.py \
 	FuzzyDate.py XMLTools.py Directories.py NumericalTextInput.py \
 	KeyBindings.py BoundFunction.py ISO639.py Notifications.py __init__.py \
 	RedirectOutput.py StbHardware.py Import.py Event.py CList.py CIHelper.py \

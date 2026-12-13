@@ -1,0 +1,38 @@
+Subject: Use default media files for unmodified legacy video samples
+Upstream-Status: Inappropriate [legacy module compatibility]
+
+--- a/engines/6391/openbor.c
++++ b/engines/6391/openbor.c
+@@ -36668,6 +36668,32 @@
+         buf = NULL;
+     }
+ 
++    // Old modules sometimes kept the video.txt sample path overrides
++    // while shipping every asset in the default directories.
++    if(custModels && custBkgrds && custScenes &&
++       !stricmp(custModels, "models2.txt") &&
++       !stricmp(custBkgrds, "data/bgs2/") &&
++       !stricmp(custScenes, "data/scenes2/"))
++    {
++        int alternate = openpackfile("data/models2.txt", packfile);
++        if(alternate >= 0)
++        {
++            closepackfile(alternate);
++        }
++        else
++        {
++            int normal = openpackfile("data/models.txt", packfile);
++            if(normal >= 0)
++            {
++                closepackfile(normal);
++                free(custModels); custModels = NULL;
++                free(custBkgrds); custBkgrds = NULL;
++                free(custScenes); custScenes = NULL;
++                printf("Missing video.txt sample paths; using the default asset paths.\n");
++            }
++        }
++    }
++
+ #if OPENDINGUX || GP2X
+     videoMode = 0;
+ #endif

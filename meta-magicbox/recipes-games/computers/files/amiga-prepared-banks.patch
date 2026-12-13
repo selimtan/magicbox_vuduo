@@ -1,0 +1,105 @@
+Subject: [PATCH] Render prepared Amiga frames into queue-owned buffers
+
+--- a/src/retrogfx.cpp
++++ b/src/retrogfx.cpp
+@@ -55,6 +55,7 @@
+ unsigned int uae4all_numframes=0;
+ int prefs_gfx_framerate, changed_gfx_framerate;
+ char *gfx_mem=NULL;
++static char *ownedGfxMemory;
+ unsigned gfx_rowbytes=0;
+ 
+ /* v099: Direct rendering overscan - ZERO overhead Y-offset */
+@@ -168,13 +169,9 @@
+ static int allocate_internal_buffer(void)
+ {
+     /* Zwolnij stary bufor jeśli istnieje */
+-    if (gfx_mem != NULL) {
+-        free(gfx_mem);
+-        gfx_mem = NULL;
+-    }
+-
+-    /* JEDEN bufor 320×288 - tak jak v098 ale BEZ gfx_mem_output! */
+-    gfx_mem = (char*)calloc(1, 320 * 288 * 2);
++    free(ownedGfxMemory);
++    ownedGfxMemory = (char*)calloc(1, 320 * 288 * 2);
++    gfx_mem = ownedGfxMemory;
+     if (!gfx_mem) return 0;
+ 
+     gfx_rowbytes = 320 * 2;  /* 640 bytes (RGB565) */
+--- a/src/drawing.cpp
++++ b/src/drawing.cpp
+@@ -148,6 +148,8 @@
+ 
+ static int *amiga2aspect_line_map, *native2amiga_line_map;
+ static char *row_map[2049] UAE4ALL_ALIGN;
++static char *previousFrame;
++static bool rowsDrawn[288];
+ static int max_drawn_amiga_line;
+ 
+ /* line_draw_funcs: pfield_do_linetoscr, pfield_do_fill_line */
+@@ -1554,6 +1556,24 @@
+         row_map[i] = gfx_mem + gfx_rowbytes * i;
+ }
+ 
++void magicboxAmigaBindFrame(char *pixels)
++{
++    previousFrame = gfx_mem == pixels ? nullptr : gfx_mem;
++    gfx_mem = pixels;
++    memset(rowsDrawn, 0, sizeof rowsDrawn);
++    init_row_map();
++}
++
++void magicboxAmigaCompleteFrame()
++{
++    if (!previousFrame) return;
++    for (unsigned row = 0; row < sizeof rowsDrawn; ++row) {
++        if (!rowsDrawn[row])
++            memcpy(gfx_mem + row * gfx_rowbytes, previousFrame + row * gfx_rowbytes, gfx_rowbytes);
++    }
++    previousFrame = nullptr;
++}
++
+ static _INLINE_ void init_aspect_maps (void)
+ {
+     int i, maxl;
+@@ -1746,6 +1766,7 @@
+ #ifdef USE_LINESTATE
+     linestate[lineno] = LINE_DONE;
+ #endif
++    if (previousFrame) rowsDrawn[gfx_ypos] = true;
+     xlinebuffer = row_map[gfx_ypos];
+     xlinebuffer -= LINETOSCR_X_ADJUST_BYTES;
+ 
+--- a/libretro/core/libretro-core.cpp
++++ b/libretro/core/libretro-core.cpp
+@@ -678,6 +678,15 @@
+ extern int Retro_PollEvent();
+ extern unsigned long sample_evtime, scaled_sample_evtime;
+ 
++static char *nextAmigaFrame;
++extern void magicboxAmigaBindFrame(char *pixels);
++extern void magicboxAmigaCompleteFrame();
++
++extern "C" void magicbox_amiga_destination(void *pixels)
++{
++    nextAmigaFrame = static_cast<char *>(pixels);
++}
++
+ void retro_run(void)
+ {
+    int x;
+@@ -749,8 +758,13 @@
+    uae_render_y_offset = 0;  // UAE zawsze renderuje te same linie Amiga
+ 
+    // v017: Only run M68K if not paused (menu or keyboard)
++   if (nextAmigaFrame) {
++      magicboxAmigaBindFrame(nextAmigaFrame);
++      nextAmigaFrame = nullptr;
++   }
+    if(pauseg==0)
+       m68k_go (1);
++   magicboxAmigaCompleteFrame();
+ 
+    // v101: Y-offset calculation with Position Correction support
+    extern unsigned gfx_rowbytes;  // from retrogfx.cpp

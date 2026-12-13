@@ -145,10 +145,29 @@ void gFBDC::exec(const gOpcode *o)
 	case gOpcode::flush:
 		fb->blit();
 		break;
+	case gOpcode::previewFrame:
+		gDC::exec(o);
+		fb->blit();
+		break;
 	default:
 		gDC::exec(o);
 		break;
 	}
+}
+
+int gFBDC::acquireExternalDisplay()
+{
+	if (fb->islocked() || externalDisplay.exchange(true)) return -1;
+	const int result = gRC::getInstance()->suspendForExternalDisplay();
+	if (result) externalDisplay.store(false);
+	return result;
+}
+
+void gFBDC::releaseExternalDisplay()
+{
+	if (!externalDisplay.load()) return;
+	gRC::getInstance()->resumeAfterExternalDisplay();
+	externalDisplay.store(false);
 }
 
 void gFBDC::setAlpha(int a)
@@ -177,6 +196,7 @@ void gFBDC::setGamma(int g)
 
 void gFBDC::setResolution(int xres, int yres, int bpp)
 {
+	if (externalDisplay.load()) return; // The game owns a lease in this acceleration pool.
 	if (m_pixmap && (surface.x == xres) && (surface.y == yres) && (surface.bpp == bpp))
 		return;
 

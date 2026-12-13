@@ -1,0 +1,46 @@
+--- a/frontend.cpp
++++ b/frontend.cpp
+@@ -112,7 +112,7 @@
+     return (primary.parent_path() / "snes2010_libretro.so").string();
+ }
+ 
+-enum class SnesProfile { None, PalStandard, PalDeep, PalDeepPcm, PalRefill, PalRefillPgo, PalRaster51, PalRaster52, PalRasterStartup, RasterSpc, NtscRasterSpcReserve, NtscDeep, NtscPgo, NtscRefill, NtscRefillPcm, NtscRefillClock, NtscRefillClock16, NtscRaster, NtscRasterStartup, NtscRasterReserve, NtscRasterFrames, NtscRasterPcm, NtscStatic, NtscStaticStartup, NtscStaticSpc, NtscStaticSpcArcade, NtscStaticFifa, NtscStaticWai, NtscStaticMadden, NtscStaticMystery, NtscStaticSa1, NtscStaticSa1Parallel, NtscStaticSa1Pga, NtscRasterReuse, NtscPacked };
++enum class SnesProfile { None, PalStandard, PalDeep, PalDeepPcm, PalRefill, PalRefillPgo, PalRaster51, PalRaster52, PalRasterStartup, RasterSpc, NtscRasterSpcReserve, NtscRasterPeace, NtscDeep, NtscPgo, NtscRefill, NtscRefillPcm, NtscRefillClock, NtscRefillClock16, NtscRaster, NtscRasterStartup, NtscRasterReserve, NtscRasterFrames, NtscRasterPcm, NtscStatic, NtscStaticStartup, NtscStaticSpc, NtscStaticSpcArcade, NtscStaticFifa, NtscStaticWai, NtscStaticMadden, NtscStaticMystery, NtscStaticSa1, NtscStaticSa1Parallel, NtscStaticSa1Pga, NtscRasterReuse, NtscPacked };
+ 
+ SnesProfile snesProfile(const std::filesystem::path &rom, const std::vector<char> &cartridge,
+                         bool pal, std::string &identity) {
+@@ -152,6 +152,7 @@
+     const auto ntscRasterPcmEntry = identity + " raster pcm";
+     const auto rasterSpcEntry = identity + " raster spc";
+     const auto ntscRasterSpcReserveEntry = rasterSpcEntry + " reserve";
++    const auto ntscRasterPeaceEntry = identity + " raster peace";
+     const auto rasterEntry = identity + " raster";
+     std::string line;
+     while (std::getline(profiles, line)) {
+@@ -164,6 +165,7 @@
+         if (!pal && line == ntscRasterPcmEntry) return SnesProfile::NtscRasterPcm;
+         if (line == rasterSpcEntry) return SnesProfile::RasterSpc;
+         if (!pal && line == ntscRasterSpcReserveEntry) return SnesProfile::NtscRasterSpcReserve;
++        if (!pal && line == ntscRasterPeaceEntry) return SnesProfile::NtscRasterPeace;
+         if (line == palRasterStartupEntry)
+             return pal ? SnesProfile::PalRasterStartup : SnesProfile::NtscRasterStartup;
+         if (line == rasterEntry) return pal ? SnesProfile::PalRaster51 : SnesProfile::NtscRaster;
+@@ -749,13 +751,16 @@
+         const bool ntscRasterSpc = ntscProfile == SnesProfile::RasterSpc;
+         const bool rasterSpc = ntscRasterSpc || palProfile == SnesProfile::RasterSpc;
+         const bool ntscRasterSpcReserve = ntscProfile == SnesProfile::NtscRasterSpcReserve;
+-        const bool ntscRaster = ntscRasterSpc || ntscRasterSpcReserve || ntscProfile == SnesProfile::NtscRaster || ntscStartupRaster ||
++        const bool ntscRasterPeace = ntscProfile == SnesProfile::NtscRasterPeace;
++        const bool ntscRaster = ntscRasterPeace || ntscRasterSpc || ntscRasterSpcReserve || ntscProfile == SnesProfile::NtscRaster || ntscStartupRaster ||
+                                 ntscReserveRaster || ntscFramesRaster;
+         if (normalSnes && (ntscRaster || rasterSpc || palProfile == SnesProfile::PalRaster51 ||
+                            palProfile == SnesProfile::PalRaster52 || palProfile == SnesProfile::PalRasterStartup)) {
+             const auto gameDirectory = content.parent_path().parent_path().parent_path();
+             const char *runtime = "snes-raster";
+-            if (ntscRasterSpcReserve)
++            if (ntscRasterPeace)
++                runtime = "snes-raster-peace";
++            else if (ntscRasterSpcReserve)
+                 runtime = "snes-raster-spc-reserve";
+             else if (rasterSpc)
+                 runtime = "snes-raster-spc";

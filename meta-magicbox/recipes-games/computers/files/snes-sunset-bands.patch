@@ -1,0 +1,120 @@
+--- a/source/gfx.c
++++ b/source/gfx.c
+@@ -372,8 +372,41 @@
+    IPPU.DirectColourMapsNeedRebuild = false;
+ }
+ 
++static bool mbMidframeRaster;
++unsigned mbMidframeRasterBands;
++extern uint32_t mbRasterFrameTicket;
++void mbWaitRasterTicket(uint32_t ticket);
++
++unsigned mbSunsetUnchangedWindowWrites;
++
++bool mbSunsetUnchangedClip(uint16_t address, uint8_t value)
++{
++   if (!mbMidframeRaster)
++      return false;
++   const uint8_t *io = Memory.FillRAM;
++   const bool unchanged = address == 0x2131
++      ? (io[0x2130] & 0x30) == 0x30 && !(io[0x2133] & 8)
++      : address == 0x2126
++      ? PPU.Window1Left > PPU.Window1Right && value > PPU.Window1Right
++      : !((io[0x2123] | io[0x2124] | io[0x2125]) & 0x88);
++   if (!unchanged)
++      return false;
++
++   const int32_t end = MIN(IPPU.CurrentLine, PPU.ScreenHeight);
++   if (IPPU.RenderThisFrame && end > 0 && end > IPPU.PreviousLine)
++   {
++      if (IPPU.OBJChanged)
++         S9xSetupOBJ();
++      PPU.RangeTimeOver |= GFX.OBJLines[end - 1].RTOFlags;
++      ++mbSunsetUnchangedWindowWrites;
++   }
++   return true;
++}
++
+ void S9xStartScreenRefresh(void)
+ {
++   mbMidframeRaster = !Settings.PAL && Memory.CalculatedSize == 0x100000 &&
++      !memcmp(Memory.ROM + 0x7fc0, "sunset riders", 13);
+    if (IPPU.RenderThisFrame)
+    {
+       IPPU.PreviousLine = IPPU.CurrentLine = 0;
+@@ -3336,7 +3369,14 @@
+    /* XXX: Check ForceBlank? Or anything else? */
+    PPU.RangeTimeOver |= GFX.OBJLines[GFX.EndY].RTOFlags;
+ 
+-   if (!mbRasterFinalBand || !mbRasterDeferredFrame || !mbQueueRaster())
++   if (mbRasterDeferredFrame && (mbRasterFinalBand || mbMidframeRaster) && mbQueueRaster())
++      mbMidframeRasterBands += !mbRasterFinalBand;
++   else
++   {
++      /* A local fallback must follow all earlier bands of this frame. */
++      if (mbRasterFrameTicket)
++         mbWaitRasterTicket(mbRasterFrameTicket);
+       draw_raster_lines();
++   }
+    IPPU.PreviousLine = IPPU.CurrentLine;
+ }
+--- a/libretro.c
++++ b/libretro.c
+@@ -473,10 +473,16 @@
+ extern unsigned mbDraculaDispatches;
+ extern unsigned mbArcadePollDispatches;
+ 
++extern unsigned mbMidframeRasterBands;
++
++extern unsigned mbSunsetUnchangedWindowWrites;
++
+ void retro_deinit(void)
+ {
+    fprintf(stderr, "SNES_DRACULA_DISPATCHES %u\n", mbDraculaDispatches);
+    fprintf(stderr, "SNES_ARCADE_POLL_DISPATCHES %u\n", mbArcadePollDispatches);
++   fprintf(stderr, "SNES_MIDFRAME_RASTER_BANDS %u\n", mbMidframeRasterBands);
++   fprintf(stderr, "SNES_SUNSET_UNCHANGED_WINDOW %u\n", mbSunsetUnchangedWindowWrites);
+    mbFinishRaster();
+    mbReportFixedPalette();
+    if (Settings.SPC7110)
+--- a/source/ppu.c
++++ b/source/ppu.c
+@@ -143,6 +143,8 @@
+ /* S9xSetPPU()                                                                */
+ /* This function sets a PPU Register to a specific byte                       */
+ /******************************************************************************/
++extern bool mbSunsetUnchangedClip(uint16_t address, uint8_t value);
++
+ void S9xSetPPU(uint8_t Byte, uint16_t Address)
+ {
+    if (Address <= 0x2183)
+@@ -430,7 +432,8 @@
+       case 0x2126: /* Window 1 left position */
+          if (Byte != Memory.FillRAM [0x2126])
+          {
+-            FLUSH_REDRAW();
++            if (!mbSunsetUnchangedClip(Address, Byte))
++               FLUSH_REDRAW();
+             PPU.Window1Left = Byte;
+             PPU.RecomputeClipWindows = true;
+          }
+@@ -446,7 +449,8 @@
+       case 0x2128: /* Window 2 left position */
+          if (Byte != Memory.FillRAM [0x2128])
+          {
+-            FLUSH_REDRAW();
++            if (!mbSunsetUnchangedClip(Address, Byte))
++               FLUSH_REDRAW();
+             PPU.Window2Left = Byte;
+             PPU.RecomputeClipWindows = true;
+          }
+@@ -509,7 +513,8 @@
+       case 0x2131: /* Colour addition or subtraction select */
+          if (Byte != Memory.FillRAM[0x2131])
+          {
+-            FLUSH_REDRAW();
++            if (!mbSunsetUnchangedClip(Address, Byte))
++               FLUSH_REDRAW();
+             /* Backgrounds 1 - 4, objects and backdrop colour add/sub enable */
+             Memory.FillRAM[0x2131] = Byte;
+          }

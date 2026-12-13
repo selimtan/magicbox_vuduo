@@ -1,72 +1,106 @@
-# magicbox_vuduo
+# Magic Box OS · Vu+ Duo
 
-Magic Box OS 2.0.0 R9, **orijinal Vu+ Duo** için OpenPLi 9.2 tabanlı bir imajdır. Magic Box ana ekranı Enigma2'nin C++/Python kaynaklarına gömülüdür; sonradan açılan bir launcher eklentisi değildir.
+Magic Box OS, **orijinal Vu+ Duo (Broadcom BCM7335)** için OpenPLi 9.2 tabanlı bir sistem. **Games** menüsünden arcade oyunlarını, SNES ve Mega Drive kartuşlarını, Amiga ve Commodore 64 oyunlarını kumanda veya USB oyun koluyla açabilirsiniz. Oyunları Python yorumlayıcısını başlatmadan yerleşik C++ arayüz ve MIPS32 çalıştırıcıları açar.
 
-## Özellikler
+## Cihazda kurulu sistemler
 
-- TV, IPTV, Medya, Favorites ve Settings sekmeleri.
-- Uydu kanal listeleri, buket/kategori gezinmesi ve Türksat TKGS istemcisi.
-- Xtream uyumlu IPTV hesabı, kategori önbelleği ve 500 ms seçim beklemesinden sonra iptal edilebilir ön izleme.
-- TV/IPTV ortak favorileri; sarı tuşla ekleme/çıkarma ve satır sonunda yıldız.
-- Medya sekmesinde dosya/klasör listesi ve EMC oynatıcısı.
-- Tam ekran IPTV'de sağ/sol kanal değiştirme; yukarı/aşağı ile listeye dönüş.
-- Sekiz satırlık sayfalama, eğik sekmeler, kenar yumuşatma ve altta yeşil Sony tarzı ses göstergesi.
-- Tam ekran kanal değişiminde görüntünün üzerinde alt bilgi şeridi.
-- Yalnız Türkçe ve İngilizce arayüz/dil paketleri.
-- Katmanda tanımlanan Magic Box güncelleme depoları ve güven sertifikası.
+Tablo, geliştirmede kullanılan fiziksel Vu+ Duo'nun HDD'sindeki oyun kütüphanesini gösteriyor. Kendi kurulumunuzda oyunları HDD veya USB üzerinden ekleyebilirsiniz.
 
-## Ekran görüntüleri
+| Games menüsü | ROM klasörü | Kurulu içerik |
+| --- | --- | --- |
+| CPS1 | `cps1` | 34 oyun. Street Fighter II, Final Fight ve Cadillacs & Dinosaurs. |
+| CPS2 | `cps2` | 40 oyun. Street Fighter Alpha, Giga Wing ve 19XX. |
+| CPS3 | `cps3` | 6 oyun. Street Fighter III serisi, JoJo oyunları ve Red Earth. |
+| NeoGeo | `neogeo` | 141 oyun ve 240p Test Suite. Metal Slug ve The King of Fighters serileri. |
+| Sega Arcade | `sega` | Shadow Dancer. |
+| Atari Arcade | `atari` | Atari Games Tetris. |
+| Arcade Classics | `arcade` | Pac-Man, Wizard of Wor, Michael Jackson’s Moonwalker ve Teenage Mutant Ninja Turtles (1989). |
+| SNES | `snes` | 1.246 kartuş. PAL ve NTSC oyunları. |
+| Mega Drive | `megadrive` | 901 kartuş ve 240p Test Suite. PAL ve NTSC oyunları. |
+| Amiga | `amiga` | Silkworm ve Giana Sisters için A500/OCS (ADF). Ayrıca 1.587 Amiga ve 94 CD32 WHDLoad arşivi (LHA). |
+| Commodore 64 | `c64` | River Raid. D64 ve T64 desteği. |
+| OpenBOR | `openbor` | 164 PAK. Oyunlar kendi OpenBOR motorunda çalışır. |
 
-TV, IPTV, Medya ve tam ekran kanal bilgi şeridinin cihaz testlerinden alınan [dört ekran görüntüsü](docs/screenshots/README.md) `docs/screenshots/` klasöründedir.
+**Games → Recompile**, Street Fighter II ve Giga Wing için ROM'lardaki 68000 ve Z80 kodundan statik olarak üretilen deneysel MIPS32 çalıştırıcıları açar. İki oyunun standart sürümleri CPS1 ve CPS2 menülerinde de bulunur. Recompile girişleri standart 55 FPS ölçüm kapsamının dışında tutulur. [Recompile derleme notları](games/recompile/README.md)
+
+## Görüntü, ses ve kontroller
+
+- **HDMI ve SCART.** HDMI'da 720p60 çıkış, isteğe bağlı Scanlines filtresi ve oyuna özel yan çerçeveler (bezel) var. Dikey 1941, 19XX ve Dimahoo kendi görüntü oranlarında gösterilir. **Games → Settings → Oyunlarda 240p (SCART)** ayarı, tüplü TV'de PAL oyunlar için 240p50, NTSC ve arcade oyunları için 240p60 seçer. Çıkışta önceki görüntü modu geri yüklenir.
+- **Donanım VSync.** Broadcom NEXUS, ekrana seçtiği yüzeyi onaylar. Kuyruk dolduğunda motor bekler. Kare atlama ve hazır kare ezme kapalıdır. Ses ALSA üzerinden çıkar. [Sunum ve ses notları](games/NATIVE_VSYNC.md)
+- **Ekran göstergeleri.** FPS sayacı, donanımın onayladığı kareleri sayar. Giriş gecikmesi göstergesi, kumanda veya oyun kolu girdisinden ilgili karenin donanım onayına kadar geçen süreyi ölçer.
+- **Oyun kolu ve kumanda.** USB evdev üzerinden iki oyuncu girişi ve cihaz modeline göre tuş eşleme var. Eşleme **Games → Settings → Gamepad Options** üzerinden yapılır. Kumandada OK oyunu açar, Pause duraklatır ve Exit oyun listesine döner.
+- **Kütüphane önizlemeleri.** Games listesi aynı adlı MP4 dosyasını oynatır. Amiga'da video bulunmadığında PNG ekran görüntüsü gösterilebilir. SNES ve Mega Drive kütüphanelerindeki video önizlemeleri ve oyun çerçeveleri cihazda denendi.
+
+## Emülasyon çalışmaları ve cihaz ölçümleri
+
+CPS ve Neo Geo motorları Final Burn Alpha tabanlı. SNES'te Snes9x, Mega Drive'da PicoDrive, C64'te Frodo ve genel WHDLoad/CD32 yolunda PUAE kullanılıyor.
+
+BCM7335 üzerinde daha fazla işin bir kare süresine sığması için CPS motorlarında çizim, Neo Geo'da sprite belleği ve çizim sırası elden geçirildi. Teenage Mutant Ninja Turtles'ta Z80 ve ses sentezi ikinci çekirdeğe taşındı. C64'te VIC'in renk indeksleri doğrudan donanım paletine veriliyor. Bazı SNES ve Mega Drive kartuşları için oyuna özel çekirdek ve zamanlama profilleri de var.
+
+| Gerçek Vu+ Duo örneği | Süre | Ortalama FPS | Kayan 1 saniye alt sınırı | ALSA tampon kesintisi |
+| --- | ---: | ---: | ---: | ---: |
+| Street Fighter II (CPS1) | 30 sn | 59,63 | 58 | 0 |
+| Street Fighter Alpha (CPS2) | 30 sn | 59,67 | 58 | 0 |
+| Metal Slug (NeoGeo) | 45 sn | 59,26 | 58 | 0 |
+| Teenage Mutant Ninja Turtles (Arcade Classics, kurulum sonrası) | 101 sn | 59,77 | 57 | 0 |
+| Batman Returns (Amiga, oyuna özel çalıştırıcı) | 66 sn | 50,01 | 49 | 0 |
+| River Raid (C64, SCART 240p50, kurulum sonrası) | 74 sn | 50,00 | 49 | 0 |
+
+VSync bu ölçümlerde açıktı. Kare atlama ve ezme kapalıydı. ALSA sayacı açılıştan ölçüm sonuna kadar izlendi. River Raid ölçümünde 3.715 PAL yenilemesinin her birine bir kare düştü. Standart arcade hedefi, oynanışta bir saniyelik pencerelerde en az 55 FPS ve açılış dahil sıfır ALSA kesintisi. Tablodaki sonuçlar Kasım ve Aralık 2026'da ölçülen sahnelere ve motor sürümlerine ait.
+
+CPS3, Moonwalker'ın arcade sürümü ve genel Amiga WHDLoad/CD32 yolu ölçülen örneklerde hedef hızın altında kaldı. SNES, Mega Drive ve OpenBOR'da performans oyuna göre değişiyor.
+
+[Games cihaz ölçümleri](docs/GAMES_20261118_TR.md) · [CPS2](docs/CPS2_20261118_TR.md) · [Atari Arcade](docs/ATARI_GAMES_TR.md) · [Amiga ve C64](docs/COMPUTER_GAMES_TR.md)
+
+## Oyun dosyalarını yerleştirme
+
+HDD'de `/media/hdd/games/roms/<sistem>`, USB'de `/media/usb/games/roms/<sistem>` düzenini kullanın. `<sistem>` yerine tablodaki klasör adını yazın. Ek arama yolları cihazdaki `/etc/enigma2/magicbox-games/paths.json` dosyasının `roots` dizisine eklenebilir.
+
+Arcade ROM'larını ZIP olarak bırakın. Dosya adı ve içindeki ROM parçaları motorun desteklediği sürümle eşleşmeli. Neo Geo BIOS arşivini oyunların yanına koyun. Amiga için ADF veya WHDLoad LHA, C64 için D64 veya T64, SNES için SFC veya SMC, Mega Drive için MD veya BIN ve OpenBOR için PAK kullanabilirsiniz. Amiga firmware düzeni [Amiga ve C64 notlarında](docs/COMPUTER_GAMES_TR.md) açıklanır.
+
+Önizlemeler için aynı adlı MP4'ü oyun kökündeki `videos/<sistem>` dizinine, Amiga ekran görüntüsünü `snaps/amiga` dizinine koyun. HDMI yan çerçeveleri `/media/hdd/games/bezels/<sistem>` altında aynı adlı XRGB dosyasından yüklenir. Kayıt veya zaman kaydırma sürerken Games oyun başlatmaz.
+
+## TV, IPTV ve Medya
+
+Magic Box OS'ta uydu kanal listeleri, Türksat TKGS istemcisi, kategori önbellekli Xtream IPTV, TV/IPTV favorileri, internet radyosu ve kaldığı yerden devam eden yerel medya oynatıcısı var. Nostalji TV ayrı Xtream hesabıyla açılır. Bu sekmede hareketli yayın görüntüsü fiziksel cihazda doğrulandı. Uygulama doğrudan `main/enigma.cpp` → `eMagicBoxApplication` yoluyla başlar. Arayüz Türkçe ve İngilizce gelir. [TV, IPTV ve Medya ekran görüntüleri](docs/screenshots/README.md)
 
 ## Kaynak düzeni
 
-| Dizin | İçerik |
+| Dizin veya dosya | İçerik |
 | --- | --- |
-| `enigma2/` | R9 yamaları uygulanmış, okunabilir Enigma2 kaynakları. Yerleşik arayüz: `lib/gui/emagicbox*`, `lib/magicbox/` ve `lib/python/Screens/MagicBox*`. |
-| `EnhancedMovieCenter/` | OpenPLi uyumluluk yaması uygulanmış EMC kaynakları. |
-| `servicemp3/` | IPTV iptali, video metadata ve yerel dosya atlama düzeltmeleri uygulanmış oynatıcı kaynakları. |
-| `meta-magicbox/` | Asıl derleme katmanı: tarifler, yamalar, skin, görseller, bootlogo ve fabrika ayarları. |
-| `openpli-oe-core` | Resmî OpenPLi derleme deposuna, doğrulanmış commit'te sabitlenmiş Git alt modülü. |
-| `scripts/` | İmaj derleme, biçim/gizlilik denetimi ve tam imaj paketlerinden feed hazırlama araçları. |
-| `source-manifest.json` | R9 katman dosyalarının SHA256 özetleri ve upstream/BSP commit'leri. |
-| `SOURCE_PROVENANCE.json` | Kaynak snapshotlarının upstream ve yama bilgileri. |
-| `releases/R9.json` | Son yerel imajın sürüm, SHA256 ve doğrulama özeti. |
+| `games/` | Oyun çalıştırıcıları, motor yamaları ve BCM7335 görüntü sunum sürücüsü. Sabit arcade kaynakları `games/upstream.json` dosyasında. |
+| `meta-magicbox/recipes-games/` | Çekirdek, katalog, çalıştırıcı ve görüntü paketlerinin BitBake tarifleri. |
+| `enigma2/` | Yamaları uygulanmış Enigma2 kaynakları. Yerleşik arayüz `main/enigma.cpp`, `lib/gui/emagicbox*` ve `lib/magicbox/` içinde. |
+| `EnhancedMovieCenter/` ve `servicemp3/` | Önceki EMC sürümünün kaynakları ve yamalanmış medya servisi. |
+| `meta-magicbox/` | İmajın asıl derleme katmanı. Tarifler, yamalar, görseller ve fabrika ayarları. |
+| `openpli-oe-core` | Resmî OpenPLi derleme deposuna sabitlenmiş Git alt modülü. |
+| `scripts/` ve `tools/macos/` | Derleme, katalog üretimi ve doğrulama araçları. |
+| `source-manifest.json` ve `SOURCE_PROVENANCE.json` | Kaynak revizyonları, yama kökenleri ve katman dosyalarının SHA256 özetleri. |
 
-Derleme tarifleri resmî kaynakları sabit commit'te alır ve `meta-magicbox` yamalarını uygular. Buradaki üç okunabilir kaynak ağacı, aynı yamalar uygulanmış snapshotlardır. Bu ağaçlarda geliştirme yapıldığında ilgili katman yaması ve `source-manifest.json` da güncellenmelidir.
+Derleme, sabit upstream kaynaklarına `meta-magicbox` yamalarını uygular. Okunabilir kaynak ağacında yapılan değişiklikleri ilgili katman yamasına ve kaynak manifestine de aktarın. Başka bir Vu+ veya Enigma2 cihazına uyarlamak için [emülatör taşıma notlarına](docs/EMULATOR_PORT_PROMPT_TR.txt) bakın.
 
-## Derleme
+## Derleme ve imaj durumu
 
-Desteklenen ortam Ubuntu 20.04 Linux'tur. Normal bir kullanıcıyla çalıştırın; ilk hazırlık `sudo` ile bağımlılıkları kurar ve gerekirse 8 GiB swap hazırlar. Derleme indirmeleri/çalışma alanı için yeterli disk ve bellek ayırın.
+R9, son tamamlanan tam imajdır. BitBake'te 6.808 görev ve imajdaki 589 paket doğrulandı. R9 ZIP'inin alıcıda açılış testi bekliyor. Yukarıdaki Games özellikleri R10 geliştirme dalından fiziksel cihaza ayrı ayrı kurulan paketlerle test edildi. R10 tam USB imajı henüz üretilmedi. [R9 doğrulama kaydı](releases/R9.json)
+
+Desteklenen derleme ortamı Ubuntu 20.04 Linux'tur. Betiği normal kullanıcıyla çalıştırın. İlk hazırlık bağımlılıkları `sudo` ile kurar ve gerekirse 8 GiB swap hazırlar.
 
 ```sh
-git clone https://github.com/selimtan/magicbox_vuduo.git "$HOME/magicbox-source"
+git clone --branch magicbox-native-cpp https://github.com/selimtan/magicbox_vuduo.git "$HOME/magicbox-source"
 cd "$HOME/magicbox-source"
 LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 \
   MAGICBOX_BUILD_TARGET=magicbox-image MAGICBOX_BUILD_JOBS=4 \
   bash scripts/vm-setup-build.sh
 ```
 
-Bağımlılıklar ve `en_US.UTF-8` yerel ayarı önceden hazırsa `MAGICBOX_DEPS_READY=1` eklenebilir. Yardımcı betik resmî OpenPLi deposunu `$HOME/openpli-oe-core` altında hazırlar, BSP'leri sabit sürümlerde alır ve `MACHINE=vuduo` ile `magicbox-image` hedefini derler. Daha küçük makinelerde `MAGICBOX_BUILD_JOBS=2` kullanılabilir.
+Bağımlılıklar ve `en_US.UTF-8` yerel ayarı hazırsa `MAGICBOX_DEPS_READY=1` ekleyebilirsiniz. Betik sabit OpenPLi ve BSP kaynaklarını hazırlayıp `MACHINE=vuduo` ile derler. Çıktı `$HOME/openpli-oe-core/build/tmp/deploy/images/vuduo/magicbox-2.0.0-vuduo_usb.zip` yoluna yazılır.
 
-Çıktı: `$HOME/openpli-oe-core/build/tmp/deploy/images/vuduo/magicbox-2.0.0-vuduo_usb.zip`.
-
-OpenPLi derleme metadata'sını bu depo içinde incelemek için isteğe bağlı olarak:
+OpenPLi metadata'sını bu deponun içinde incelemek için alt modülü ayrıca alabilirsiniz.
 
 ```sh
 git submodule update --init openpli-oe-core
 ```
 
-Derleme yardımcısı kendi OpenPLi checkout'unu hazırladığından bu son komut imaj üretimi için zorunlu değildir. Diğer paketlerin kaynakları sabit upstream tariflerinden derleme sırasında alınır; bu depo bütün Linux dağıtım kaynaklarının tek bir vendored kopyası değildir.
-
-## R9 doğrulaması
-
-R9, yerel bilgisayardaki Linux ortamında derlendi; 6.808 görev başarılı oldu. Değişen 48 Enigma2 kaynak dosyası, 126 görsel dosyası, MIPS32/o32 hard float ikilileri ve imajın tam 589 paketi kontrol edildi. ZIP'in UBI/UBIFS ve çekirdek biçimi, dil sınırı ve bilinen kişisel IPTV bilgilerinin yokluğu doğrulandı.
-
-Bu Git deposu kaynak kodunu içerir; flashlanabilir ZIP, IPK deposu, sanal makine diskleri veya cihaz yedekleri içermez. R9 ZIP'inin bu kayıt hazırlanırken alıcıda açılış testi yapılmamıştır. Bütün ekranların 500 ms hedefini sağladığı veya fiziksel TKGS yayınının uçtan uca doğrulandığı iddia edilmez.
-
 ## Özel veriler ve lisanslar
 
-Kişisel IPTV sunucusu/kullanıcı adı/parola, favoriler, NAS bağlantısı, SSH anahtarları ve sunucu yönetim bilgileri bu depoya dahil değildir. Kullanıcının hesabı cihazda girilir ve cihazda saklanır. Genel güncelleme adresi ve kamuya açık güven sertifikası imajın gerekli derleme girdileridir; kendi sunucunuzla kullanacaksanız bunları katmanda değiştirin.
-
-Her upstream bileşenin lisansı ve telif bildirimleri korunmuştur; ayrıntılar için [LICENSE.md](LICENSE.md) dosyasına bakın.
+Bu Git deposu kaynak kodunu ve paket tariflerini içerir. Oyun ROM'ları, özel firmware girdileri, kişisel hesaplar, cihaz yedekleri ve flashlanabilir ZIP'ler ayrı saklanır. Upstream lisansları ve telif bildirimleri bileşenlerle birlikte korunur. [Lisanslar](LICENSE.md)

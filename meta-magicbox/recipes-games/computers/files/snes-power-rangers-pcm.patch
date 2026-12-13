@@ -1,0 +1,200 @@
+--- a/frontend.cpp
++++ b/frontend.cpp
+@@ -470,7 +470,7 @@
+                 const double target = periodFrames * targetPeriods;
+                 const double depth = shared->queuedAudioFrames.load();
+                 const double limit = trimGain > 0.1
+-                    ? std::clamp(-0.03 - 0.04 * (20.0 - depth / periodFrames) / 6.0, -0.07, -0.03)
++                    ? std::clamp(-0.03 - 0.07 * (28.0 - depth / periodFrames) / 10.0, -0.10, -0.03)
+                     : -0.03;
+                 const double adjustment = std::clamp(trimGain * (depth - target) / target, limit, 0.005);
+                 sourceRate += (trimRate * (1 + adjustment) - sourceRate) * 0.25;
+@@ -481,18 +481,25 @@
+         const double rate=sourceClock.frame(frames,seconds+audioCPUSeconds,shared->queuedAudioFrames.load(),periodFrames*targetPeriods);
+         if(rate>0){sourceRate=rate;resampler.rate(sourceRate,deviceRate);}
+     }
+-    void status() {
++    void status(bool notify = true) {
+         if (pcm && state) shared->pcmState.store(state(pcm));
+         unsigned long buffer=0,period=0;long free=-1;
+         if(pcm && sizes && available && !sizes(pcm,&buffer,&period))free=available(pcm);
+-        if(free<0 || !buffer){if(audioBuffer.callback)audioBuffer.callback(false,0,false);return;}
++        if(free<0 || !buffer){if(notify && audioBuffer.callback)audioBuffer.callback(false,0,false);return;}
+         // Judge underruns against a short queue, rather than trying to fill the
+         // receiver's mandatory 683ms hardware buffer (which would add lag).
+         const auto queued = free >= static_cast<long>(buffer) ? 0UL : buffer - free;
+         shared->queuedAudioFrames.store(queued);
+         const auto target = std::max<unsigned long>(periodFrames * 3, deviceRate * 80 / 1000);
+         const unsigned occupancy = std::min<unsigned long>(100, queued * 100 / target);
+-        if(audioBuffer.callback)audioBuffer.callback(true, occupancy, queued < periodFrames);
++        if(notify && audioBuffer.callback)audioBuffer.callback(true, occupancy, queued < periodFrames);
++    }
++    void notifyBuffer() const {
++        if (!audioBuffer.callback) return;
++        const auto queued = shared->queuedAudioFrames.load();
++        const auto target = std::max<unsigned long>(periodFrames * 3, deviceRate * 80 / 1000);
++        const auto occupancy = std::min<unsigned long>(100, queued * 100 / target);
++        audioBuffer.callback(shared->pcmState.load() == 3, occupancy, queued < periodFrames);
+     }
+     size_t samples(const int16_t *data, size_t frames) {
+         const double cpuBefore=adaptClock?threadCPU():0;
+@@ -507,7 +514,14 @@
+         while (done < outputFrames && !interrupted && !shared->stop.load()) {
+             long result = write(pcm, converted.data() + done * 2, outputFrames - done);
+             if (result < 0) {
+-                if (result == -EPIPE) shared->audioUnderruns.fetch_add(1);
++                if (result == -EPIPE) {
++                    fprintf(stderr, "SNES_PCM_UNDERRUN frame=%u video=%u depth=%u state=%u rate=%.3f\n",
++                            unsigned(shared->frames.load()), unsigned(shared->videoFrames.load()),
++                            unsigned(shared->queuedAudioFrames.load()), unsigned(shared->pcmState.load()), sourceRate);
++                    shared->audioUnderruns.fetch_add(1);
++                } else {
++                    fprintf(stderr, "SNES_PCM_WRITE_ERROR frame=%u code=%ld\n", unsigned(shared->frames.load()), result);
++                }
+                 if (recover(pcm, result, 1) < 0) { shared->audioError.store(4); break; }
+             } else if (result) { done += result; shared->pcmFrames.fetch_add(result); }
+             else break;
+@@ -518,6 +532,85 @@
+     ~Audio() { if (pcm && close) close(pcm); if (library) dlclose(library); }
+ };
+ std::unique_ptr<Audio> audio;
++class SnesPcmQueue {
++    struct Frame {
++        std::vector<int16_t> pcm;
++        double workSeconds = 0;
++    };
++    static constexpr unsigned Capacity = 24, StartupPrefill = 12;
++    Audio &output;
++    Frame frames[Capacity];
++    std::mutex mutex;
++    std::condition_variable changed;
++    unsigned queued = 0, read = 0, write = 0;
++    bool closing = false, warming = true;
++    unsigned peak = 0;
++    std::thread worker;
++
++    void play() {
++        try {
++            mbGamePinCPU(0);
++        } catch (const std::exception &) {
++            shared->audioError.store(5);
++        }
++        std::unique_lock<std::mutex> lock(mutex);
++        for (;;) {
++            changed.wait(lock, [&] { return closing || (queued && (!warming || queued >= StartupPrefill)); });
++            warming = false;
++            if (!queued) return;
++            auto &frame = frames[read];
++            const unsigned backlog = queued;
++            lock.unlock();
++            try {
++                if (!shared->audioError.load()) {
++                    output.status(false);
++                    const unsigned sequence = shared->frames.load();
++                    if (sequence >= 460 && sequence <= 520 && sequence % 5 == 0)
++                        fprintf(stderr,"SNES_PCM_SOFTWARE frame=%u backlog=%u alsa=%u state=%u\n", sequence,
++                                backlog, unsigned(shared->queuedAudioFrames.load()), unsigned(shared->pcmState.load()));
++                    output.frameClock(frame.pcm.size() / 2, frame.workSeconds);
++                    if (!frame.pcm.empty()) output.samples(frame.pcm.data(), frame.pcm.size() / 2);
++                }
++            } catch (const std::exception &) {
++                shared->audioError.store(5);
++            }
++            lock.lock();
++            frame.pcm.clear();
++            read = (read + 1) % Capacity;
++            --queued;
++            changed.notify_all();
++        }
++    }
++
++public:
++    explicit SnesPcmQueue(Audio &receiver) : output(receiver), worker([this] { play(); }) {}
++    ~SnesPcmQueue() {
++        {
++            std::lock_guard<std::mutex> lock(mutex);
++            closing = true;
++        }
++        changed.notify_all();
++        worker.join();
++        fprintf(stderr,"SNES_PCM_SOFTWARE_PEAK %u\n",peak);
++    }
++    void sync() {
++        std::unique_lock<std::mutex> lock(mutex);
++        warming = false;
++        changed.notify_all();
++        changed.wait(lock, [&] { return queued == 0; });
++    }
++    void submit(std::vector<int16_t> &pcm, double workSeconds) {
++        std::unique_lock<std::mutex> lock(mutex);
++        changed.wait(lock, [&] { return queued < Capacity; });
++        auto &frame = frames[write];
++        frame.pcm.swap(pcm);
++        frame.workSeconds = workSeconds;
++        write = (write + 1) % Capacity;
++        peak = std::max(peak, ++queued);
++        lock.unlock();
++        changed.notify_all();
++    }
++};
+ std::vector<int16_t> frameAudio;
+ size_t samples(const int16_t *data,size_t frames) {
+     if(frames && data)frameAudio.insert(frameAudio.end(),data,data+frames*2);
+@@ -882,7 +975,7 @@
+         else if (refillQueue) audioPeriods = palTiming || trimNtscClock || videoProfile == SnesProfile::NtscRefillPcm ? 12 : 10;
+         const bool ntscReserve = embeddedCore || (videoProfile == SnesProfile::NtscRefillClock16 && usePgo);
+         if (fasterPal) audioPeriods = 16;
+-        if (ntscReserve) audioPeriods = 29;
++        if (ntscReserve) audioPeriods = 31;
+         const double audioFeedbackGain = fastPcm || ntscReserve ? 0.12 : (trimNtscClock ? 0.03 : 0.0);
+         audio->start(audioRate, playbackFps, adaptAudioClock, audioPeriods, audioFeedbackGain);
+ #else
+@@ -909,6 +1002,7 @@
+         nextStartPad=profile.playPad;
+         if(profile.frames)keyboardDirections=false;
+         running=true;
++        SnesPcmQueue pcmQueue(*audio);
+         auto start = Clock::now(), next = start;
+         const auto period = std::chrono::nanoseconds(static_cast<long long>(1000000000.0 / playbackFps));
+         while (!interrupted && !shared->stop.load()) {
+@@ -921,9 +1015,9 @@
+                 fprintf(stderr,"INITIAL_STATE_CAPTURED success=%d\n",stored?1:0);
+             }
+ #endif
+-            if (shared->paused.load()) { poll(); directDisplay->sync(); audio->pause(true); std::this_thread::sleep_for(std::chrono::milliseconds(10)); next = Clock::now(); continue; }
++            if (shared->paused.load()) { poll(); directDisplay->sync(); pcmQueue.sync(); audio->pause(true); std::this_thread::sleep_for(std::chrono::milliseconds(10)); next = Clock::now(); continue; }
+             const auto workBegin=Clock::now();
+-            audio->pause(false); audio->status();
++            audio->pause(false); audio->notifyBuffer();
+             const auto beforeVideo=shared->videoFrames.load();
+             frameAudio.clear();
+             retro_run();
+@@ -931,8 +1025,7 @@
+             if (openBORVideoError) throw std::runtime_error(shared->error);
+             if (shared->stop.load() && shared->videoFrames.load()==beforeVideo) break;
+ #endif
+-            audio->frameClock(frameAudio.size()/2,std::chrono::duration<double>(Clock::now()-workBegin).count());
+-            if(!frameAudio.empty())audio->samples(frameAudio.data(),frameAudio.size()/2);
++            pcmQueue.submit(frameAudio, std::chrono::duration<double>(Clock::now()-workBegin).count());
+             if(shared->audioError.load())throw std::runtime_error("Oyun ses aygıtı hata verdi.");
+             if(shared->videoFrames.load()!=beforeVideo+1)throw std::runtime_error("Core frame was skipped or duplicated");
+             shared->frames.fetch_add(1);
+@@ -946,6 +1039,7 @@
+             else if (Clock::now() - next > std::chrono::seconds(1)) next = Clock::now();
+         }
+         directDisplay->sync();
++        pcmQueue.sync();
+         fprintf(stderr,"GAME_FIFO_DRAINED frames=%u video=%u\n",shared->frames.load(),shared->videoFrames.load());
+ #ifdef MAGICBOX_SNES
+         save.store();
+--- a/magicbox_async_display.h
++++ b/magicbox_async_display.h
+@@ -52,7 +52,7 @@
+ #ifdef MB_ASYNC_RGB565_TRANSFER
+  static constexpr unsigned DeepPrefill=8, DeepPacedCapacity=10;
+  static constexpr unsigned RefillPrefill=12, RefillPacedCapacity=14;
+- static constexpr unsigned StartupPrefill=30, StartupCapacity=32,
++ static constexpr unsigned StartupPrefill=48, StartupCapacity=50,
+                            StartupFrames=720;
+  Slot slots[StartupCapacity];
+ #else

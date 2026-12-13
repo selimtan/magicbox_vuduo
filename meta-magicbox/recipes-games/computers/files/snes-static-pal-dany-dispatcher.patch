@@ -1,0 +1,18 @@
+--- a/frontend.cpp
++++ b/frontend.cpp
+@@ -719,6 +719,15 @@
+                 "magicbox-game-snes-static-pal-prime-goal";
+             execv(live.c_str(), argv);
+         }
++        const bool staticPalDany = palProfile == SnesProfile::PalRefill &&
++            cartridgeIdentity == "f52f6ec59f901614dade11e77ce3a215f86da228a8a6de344cbb5086bb33fa06";
++        if (normalSnes && staticPalDany) {
++            const auto installed = requestedCore.parent_path() / "magicbox-game-snes-static-pal-dany";
++            execv(installed.c_str(), argv);
++            const auto live = content.parent_path().parent_path().parent_path() / ".snes-runtime" /
++                "magicbox-game-snes-static-pal-dany";
++            execv(live.c_str(), argv);
++        }
+         if (normalSnes && ntscProfile == SnesProfile::NtscStaticCartridge) {
+             const auto name = "magicbox-game-snes-cartridge-" + cartridgeIdentity;
+             const auto installed = requestedCore.parent_path() / name;

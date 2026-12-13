@@ -1,0 +1,218 @@
+--- a/frontend.cpp
++++ b/frontend.cpp
+@@ -112,7 +112,7 @@
+     return (primary.parent_path() / "snes2010_libretro.so").string();
+ }
+ 
+-enum class SnesProfile { None, PalStandard, PalDeep, PalDeepPcm, PalRefill, PalRefillPgo, PalRaster51, PalRaster52, PalRasterStartup, RasterSpc, NtscDeep, NtscPgo, NtscRefill, NtscRefillPcm, NtscRefillClock, NtscRefillClock16, NtscRaster, NtscRasterStartup, NtscRasterReserve, NtscRasterFrames, NtscRasterPcm, NtscStatic, NtscStaticStartup, NtscStaticSpc, NtscRasterReuse, NtscPacked };
++enum class SnesProfile { None, PalStandard, PalDeep, PalDeepPcm, PalRefill, PalRefillPgo, PalRaster52, NtscDeep, NtscPgo, NtscRefill, NtscRefillPcm, NtscRefillClock, NtscRefillClock16, NtscStatic, NtscStaticStartup, NtscRasterReuse, NtscPacked };
+ 
+ SnesProfile snesProfile(const std::filesystem::path &rom, const std::vector<char> &cartridge,
+                         bool pal, std::string &identity) {
+@@ -133,36 +133,21 @@
+     const auto refillClock16Entry = refillClockEntry + " 16";
+     const auto staticEntry = identity + " static";
+     const auto startupEntry = staticEntry + " startup";
+-    const auto timedSpcEntry = staticEntry + " spc";
+     const auto reuseEntry = identity + " reuse";
+     const auto packedEntry = identity + " packed";
+     const auto palRefillPgoEntry = refillEntry + " pgo";
+     const auto palRasterEntry = identity + " raster 52";
+-    const auto palRasterStartupEntry = identity + " raster startup";
+-    const auto ntscRasterReserveEntry = identity + " raster reserve";
+-    const auto ntscRasterFramesEntry = identity + " raster frames";
+-    const auto ntscRasterPcmEntry = identity + " raster pcm";
+-    const auto rasterSpcEntry = identity + " raster spc";
+-    const auto rasterEntry = identity + " raster";
+     std::string line;
+     while (std::getline(profiles, line)) {
+         if (line == identity) return pal ? SnesProfile::PalStandard : SnesProfile::NtscDeep;
+         if (line == refillEntry) return pal ? SnesProfile::PalRefill : SnesProfile::NtscRefill;
+         if (pal && line == palRefillPgoEntry) return SnesProfile::PalRefillPgo;
+         if (pal && line == palRasterEntry) return SnesProfile::PalRaster52;
+-        if (!pal && line == ntscRasterReserveEntry) return SnesProfile::NtscRasterReserve;
+-        if (!pal && line == ntscRasterFramesEntry) return SnesProfile::NtscRasterFrames;
+-        if (!pal && line == ntscRasterPcmEntry) return SnesProfile::NtscRasterPcm;
+-        if (line == rasterSpcEntry) return SnesProfile::RasterSpc;
+-        if (line == palRasterStartupEntry)
+-            return pal ? SnesProfile::PalRasterStartup : SnesProfile::NtscRasterStartup;
+-        if (line == rasterEntry) return pal ? SnesProfile::PalRaster51 : SnesProfile::NtscRaster;
+         if (!pal && line == refillPcmEntry) return SnesProfile::NtscRefillPcm;
+         if (!pal && line == refillClockEntry) return SnesProfile::NtscRefillClock;
+         if (!pal && line == refillClock16Entry) return SnesProfile::NtscRefillClock16;
+         if (!pal && line == staticEntry) return SnesProfile::NtscStatic;
+         if (!pal && line == startupEntry) return SnesProfile::NtscStaticStartup;
+-        if (!pal && line == timedSpcEntry) return SnesProfile::NtscStaticSpc;
+         if (!pal && line == reuseEntry) return SnesProfile::NtscRasterReuse;
+         if (!pal && line == packedEntry) return SnesProfile::NtscPacked;
+         if (pal && line == deepEntry) return SnesProfile::PalDeep;
+@@ -239,6 +224,9 @@
+ void logMessage(enum retro_log_level, const char *format, ...) {
+     va_list args; va_start(args, format); vfprintf(stderr, format, args); va_end(args);
+ }
++std::vector<uint16_t> softwareFrame;
++size_t softwareFramePrefix = 0;
++MagicBoxFrameFence softwareFence{};
+ bool environment(unsigned command, void *data) {
+     switch (command) {
+ #ifdef MAGICBOX_OPENBOR
+@@ -264,6 +252,23 @@
+         for(auto *v=static_cast<retro_core_option_definition *>(data);v&&v->key;++v)variables.emplace(v->key,v->default_value?v->default_value:(v->values[0].value?v->values[0].value:""));
+         return true;
+     }
++#ifdef MAGICBOX_SNES
++    case MAGICBOX_ENVIRONMENT_FRAME_FENCE:
++        if (!running || softwareFrame.empty()) return false;
++        if (data) softwareFence = *static_cast<const MagicBoxFrameFence *>(data);
++        return true;
++    case MAGICBOX_ENVIRONMENT_SOFTWARE_FRAME: {
++        if (!data || !running) return false;
++        auto &frame = *static_cast<MagicBoxSoftwareFrame *>(data);
++        if (frame.bytes == 0 || frame.bytes > 1024 * 512 || frame.prefix > 64 || frame.prefix % 2)
++            return false;
++        softwareFramePrefix = frame.prefix;
++        softwareFence = {};
++        softwareFrame.resize((frame.bytes + frame.prefix + 1) / 2);
++        frame.pixels = reinterpret_cast<uint8_t *>(softwareFrame.data()) + softwareFramePrefix;
++        return true;
++    }
++#endif
+     case MAGICBOX_ENVIRONMENT_INDEXED_VIDEO:
+         if(!data)return false;
+         *static_cast<MagicBoxIndexedVideo*>(data)=videoIndexed;return true;
+@@ -343,6 +348,15 @@
+ #endif
+     if(!data||!width||!height||width>Width||height>Height)
+         throw std::runtime_error("Invalid or missing frame with frame skipping disabled");
++#ifdef MAGICBOX_SNES
++    if (!softwareFrame.empty() && pixelFormat == RETRO_PIXEL_FORMAT_RGB565 &&
++        data == reinterpret_cast<const uint8_t *>(softwareFrame.data()) + softwareFramePrefix) {
++        const auto fence = softwareFence;
++        softwareFence = {};
++        if (!directDisplay->takeRGB565(softwareFrame,width,height,shared->frames.load()+1,pitch,softwareFramePrefix,fence))
++            throw std::runtime_error("Native RGB565 frame queue stopped");
++    } else
++#endif
+     if(!directDisplay->frame(data,width,height,pitch,pixelFormat,nullptr,shared->frames.load()+1))
+         throw std::runtime_error("Native frame queue stopped");
+     shared->videoFrames.fetch_add(1);
+@@ -668,62 +682,35 @@
+         const bool normalSnes = requestedCore.filename() == "snes_libretro.so" &&
+                                 normalCore == requestedCore.string();
+         const bool startupProfile = ntscProfile == SnesProfile::NtscStaticStartup;
+-        const bool timedSpcProfile = ntscProfile == SnesProfile::NtscStaticSpc;
+         const bool staticProfile = normalSnes &&
+-                                   (startupProfile || timedSpcProfile || ntscProfile == SnesProfile::NtscStatic);
++                                   (startupProfile || ntscProfile == SnesProfile::NtscStatic);
+ #ifdef MAGICBOX_STATIC_SNES
+         const bool embeddedCore = staticProfile;
+ #else
+         const bool embeddedCore = false;
+         if (staticProfile) {
+-            const char *runnerName = "magicbox-game-snes-static";
+-            if (timedSpcProfile)
+-                runnerName = "magicbox-game-snes-static-spc";
+-            else if (startupProfile)
+-                runnerName = "magicbox-game-snes-static-startup";
+-            const auto runner = requestedCore.parent_path() / runnerName;
++            const auto runner = requestedCore.parent_path() /
++                (startupProfile ? "magicbox-game-snes-static-startup" : "magicbox-game-snes-static");
+             execv(runner.c_str(), argv);
+-            if (startupProfile || timedSpcProfile) {
++            if (startupProfile) {
+                 const auto hddRunner = content.parent_path().parent_path().parent_path() /
+-                    ".snes-runtime" / runnerName;
++                    ".snes-runtime" / "magicbox-game-snes-static-startup";
+                 execv(hddRunner.c_str(), argv);
+             }
+         }
+ #endif
+ #ifndef MAGICBOX_STATIC_SNES
+-        const bool ntscStartupRaster = ntscProfile == SnesProfile::NtscRasterStartup;
+-        const bool ntscPcmRaster = ntscProfile == SnesProfile::NtscRasterPcm;
+-        const bool ntscReserveRaster = ntscProfile == SnesProfile::NtscRasterReserve || ntscPcmRaster;
+-        const bool ntscFramesRaster = ntscProfile == SnesProfile::NtscRasterFrames;
+-        const bool ntscRasterSpc = ntscProfile == SnesProfile::RasterSpc;
+-        const bool rasterSpc = ntscRasterSpc || palProfile == SnesProfile::RasterSpc;
+-        const bool ntscRaster = ntscRasterSpc || ntscProfile == SnesProfile::NtscRaster || ntscStartupRaster ||
+-                                ntscReserveRaster || ntscFramesRaster;
+-        if (normalSnes && (ntscRaster || rasterSpc || palProfile == SnesProfile::PalRaster51 ||
+-                           palProfile == SnesProfile::PalRaster52 || palProfile == SnesProfile::PalRasterStartup)) {
++        if (normalSnes && palProfile == SnesProfile::PalRaster52) {
+             const auto gameDirectory = content.parent_path().parent_path().parent_path();
+-            const char *runtime = "snes-raster";
+-            if (rasterSpc)
+-                runtime = "snes-raster-spc";
+-            else if (palProfile == SnesProfile::PalRaster52)
+-                runtime = "snes-raster-52";
+-            else if (ntscFramesRaster)
+-                runtime = "snes-raster-frames";
+-            else if (ntscReserveRaster)
+-                runtime = "snes-raster-reserve";
+-            else if (palProfile == SnesProfile::PalRasterStartup || ntscStartupRaster)
+-                runtime = "snes-raster-startup";
+             const std::filesystem::path paths[] = {
+-                requestedCore.parent_path() / runtime,
+-                gameDirectory / ".snes-runtime" / runtime
++                requestedCore.parent_path() / "snes-raster-52",
++                gameDirectory / ".snes-runtime" / "snes-raster-52"
+             };
+-            const char *engineName = ntscRaster ? "snespgo_libretro.so" : "snes_libretro.so";
+-            const char *runnerName = ntscPcmRaster ? "magicbox-game-snes-pcm" : "magicbox-game-snes";
+             for (const auto &directory : paths) {
+                 std::error_code status;
+-                const auto runner = directory / runnerName;
++                const auto runner = directory / "magicbox-game-snes";
+                 if (!std::filesystem::is_regular_file(runner, status) ||
+-                    !std::filesystem::is_regular_file(directory / engineName, status))
++                    !std::filesystem::is_regular_file(directory / "snes_libretro.so", status))
+                     continue;
+                 auto core = (directory / "snes_libretro.so").string();
+                 auto forwarded = std::vector<char *>(argv, argv + argc + 1);
+@@ -750,7 +737,7 @@
+         const bool profileUsesPgo = palProfile == SnesProfile::PalRefillPgo || ntscProfile == SnesProfile::NtscPgo ||
+                                     ntscProfile == SnesProfile::NtscRefill || ntscProfile == SnesProfile::NtscRefillPcm ||
+                                     ntscProfile == SnesProfile::NtscRefillClock ||
+-                                    ntscProfile == SnesProfile::NtscRefillClock16 || ntscProfile == SnesProfile::NtscRaster || reuseProfile;
++                                    ntscProfile == SnesProfile::NtscRefillClock16 || reuseProfile;
+         bool usePgo = profileUsesPgo && normalSnes &&
+                       std::filesystem::is_regular_file(optimizedCore, coreStatus);
+         std::string coreIdentity = usePgo ? optimizedCore.string() : normalCore;
+@@ -852,11 +839,9 @@
+         const bool deepPal = bufferedPalPcm || videoProfile == SnesProfile::PalDeep;
+         const bool fastPcm = (embeddedCore && videoProfile == SnesProfile::NtscStatic) ||
+                              (usePgo && videoProfile == SnesProfile::NtscRasterReuse);
+-        const bool largeNtscPcm = fastPcm || ((videoProfile == SnesProfile::NtscRefillClock16 ||
+-                                             videoProfile == SnesProfile::NtscRaster) && usePgo);
++        const bool largeNtscPcm = fastPcm || (videoProfile == SnesProfile::NtscRefillClock16 && usePgo);
+         const bool trimNtscClock = largeNtscPcm || (videoProfile == SnesProfile::NtscRefillClock && usePgo);
+         const bool refillPal = videoProfile == SnesProfile::PalRefill || videoProfile == SnesProfile::PalRaster52 ||
+-                               videoProfile == SnesProfile::PalRaster51 || videoProfile == SnesProfile::PalRasterStartup ||
+                                (videoProfile == SnesProfile::PalRefillPgo && usePgo);
+         const bool refillQueue = trimNtscClock || refillPal ||
+                                  ((videoProfile == SnesProfile::NtscRefill ||
+@@ -864,11 +849,14 @@
+         const bool adjustedPal = deepPal || refillPal || videoProfile == SnesProfile::PalStandard;
+         const bool bufferedNtsc = videoProfile == SnesProfile::NtscDeep ||
+                                   (videoProfile == SnesProfile::NtscPgo && usePgo);
+-        const double playbackFps = adjustedPal ? 51.0 : av.timing.fps;
++        const bool fasterPal = refillPal;
++        const double playbackFps = adjustedPal ? (fasterPal ? 52.0 : 51.0) : av.timing.fps;
++        if (fasterPal) fprintf(stderr, "SNES_RASTER_PACE %.3f\n", playbackFps);
+         const double audioRate = adjustedPal ? av.timing.sample_rate * playbackFps / av.timing.fps : av.timing.sample_rate;
+         unsigned audioPeriods = bufferedNtsc || bufferedPalPcm ? 8 : 6;
+         if (largeNtscPcm) audioPeriods = 16;
+         else if (refillQueue) audioPeriods = palTiming || trimNtscClock || videoProfile == SnesProfile::NtscRefillPcm ? 12 : 10;
++        if (fasterPal) audioPeriods = 16;
+         const double audioFeedbackGain = fastPcm ? 0.12 : (trimNtscClock ? 0.03 : 0.0);
+         audio->start(audioRate, playbackFps, adaptAudioClock, audioPeriods, audioFeedbackGain);
+ #else
+@@ -882,7 +870,7 @@
+         if (refillQueue) reserve = MBAsyncDisplay::Reserve::Refill;
+         else if (bufferedNtsc || deepPal) reserve = MBAsyncDisplay::Reserve::Deep;
+         directDisplay=std::make_unique<MBAsyncDisplay>(adjustedPal || bufferedNtsc || refillQueue ? playbackFps : 0.0,
+-                                                     reserve);
++                                                     reserve, fasterPal, fasterPal);
+ #else
+         directDisplay=std::make_unique<MBAsyncDisplay>();
+ #endif

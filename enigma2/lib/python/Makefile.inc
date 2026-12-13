@@ -14,29 +14,5 @@ pythoninclude_HEADERS = \
 	python/python_helpers.h \
 	python/swig.h
 
-nodist_python_libenigma_python_a_SOURCES = \
-	python/enigma_python.cpp
-
-EXTRA_DIST += \
-	python/enigma_python.i \
-	python/python_service.i \
-	python/python_dvb.i \
-	python/python_base.i \
-	python/python_console.i \
-	python/python_pmt.i \
-	python/python/pcore.i
-
-@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/python/enigma_python.Pcpp@am__quote@
-
-.i.cpp:
-	$(AM_V_GEN)$(SWIG) $(AX_SWIG_PYTHON_OPT) -MT $@ -MD -MF $(DEPDIR)/$*.Tpo -I$(top_srcdir) -O -nortti -nothreads -o $@ $<
-	$(AM_V_at)mv -f $(DEPDIR)/$*.Tpo $(DEPDIR)/$*.Pcpp
-	$(AM_V_at)sed -i 's/_ENUMS\([(),]\)/\1/g' python/enigma.py
-# more details about why the sed transform is needed can be found in lib/service/iservice.h
-
-python/enigma.py: python/enigma_python.cpp
-
-CLEANFILES += python/enigma.py python/enigma_python.cpp
-
-nobase_install_PYTHON += \
-	python/enigma.py
+# Native Magic Box does not generate, compile or install the SWIG module.
+# Core ABI helpers remain for C++ service libraries linked against libPython.

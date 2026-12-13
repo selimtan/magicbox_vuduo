@@ -41,7 +41,11 @@ def audit(path, patterns):
     overlap = max(len(needle) for _, needle in patterns)-1
     count, total, regular = 0, 0, 0
     forbidden = {'etc/enigma2/magicbox-iptv/account.json',
-                 'etc/enigma2/magicbox-favorites/favorites.json'}
+                 'etc/enigma2/magicbox-nostalji/account.json',
+                 'etc/enigma2/magicbox-favorites/favorites.json',
+                 'etc/enigma2/magicbox-radio/recent.json',
+                 'etc/enigma2/magicbox-games/paths.json',
+                 'etc/enigma2/magicbox-media/resume.json'}
 
     def check(payload, index):
         for label, needle in patterns:
@@ -61,7 +65,8 @@ def audit(path, patterns):
             if '..' in parts or entry.name.startswith('/'):
                 raise ValueError('Unexpected root archive member path')
             name = '/'.join(part for part in parts if part != '.')
-            if name in forbidden or '/Plugins/Extensions/MagicBox/' in '/'+name+'/':
+            if (name in forbidden or '/Plugins/Extensions/MagicBox/' in '/'+name+'/'
+                    or name.startswith(('media/hdd/games/roms/', 'media/usb/games/roms/'))):
                 raise ValueError('A private receiver file or legacy launcher is present in the generic root')
             check((entry.name+'\n'+entry.linkname).encode('utf-8', 'surrogateescape'), count)
             if entry.isfile():

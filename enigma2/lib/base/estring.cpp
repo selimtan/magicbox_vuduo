@@ -1,3 +1,4 @@
+#include <lib/magicbox/utf8.h>
 #include <algorithm>
 #include <regex>
 #include <cctype>
@@ -914,11 +915,7 @@ int isUTF8(const std::string &string)
 
 std::string repairUTF8(const char *szIn, int len)
 {
-	Py_ssize_t sz = len;
-	PyObject * pyinput = PyUnicode_DecodeUTF8Stateful(szIn, sz, "ignore", NULL);
-	std::string res = PyUnicode_AsUTF8(pyinput);
-	Py_DECREF(pyinput);
-	return res;
+	return MagicBox::repairUTF8(szIn,len);
 }
 
 

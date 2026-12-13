@@ -6,7 +6,7 @@ S = "${WORKDIR}"
 DEPENDS = "curl"
 RDEPENDS_${PN} = "ca-certificates wget"
 PACKAGE_ARCH = "${MACHINE_ARCH}"
-PR_append = ".magicbox3"
+PR_append = ".magicbox4"
 FILES_${PN} += "${datadir}/ca-certificates/magicbox"
 ERROR_QA_append = " installed-vs-shipped"
 
@@ -21,7 +21,7 @@ do_install() {
         echo "src/gz magicbox2-$arch https://45.87.174.241:8448/feeds/magicbox-2/vuduo/$arch" >> ${D}${sysconfdir}/opkg/magicbox-feed.conf
     done
     echo 'option cache_dir /tmp/magicbox-opkg' >> ${D}${sysconfdir}/opkg/magicbox-feed.conf
-    echo 'Magic Box OS 2.0.0 (OpenPLi 9.2 source base)' > ${D}${sysconfdir}/magicbox-release
+    echo 'Magic Box OS 2.0.0' > ${D}${sysconfdir}/magicbox-release
 }
 pkg_postinst_${PN}() {
     if [ -n "$D" ]; then

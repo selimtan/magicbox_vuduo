@@ -1,0 +1,207 @@
+Subject: [PATCH] Render native 32-bit game surfaces for the original Duo
+Upstream-Status: Inappropriate [native Magic Box video path]
+
+--- a/src/burner/libretro/libretro.cpp
++++ b/src/burner/libretro/libretro.cpp
+@@ -37,8 +37,8 @@
+ #define AUDIO_SEGMENT_LENGTH 534 // <-- Hardcoded value that corresponds well to 32kHz audio.
+ #define VIDEO_REFRESH_RATE 59.629403f
+ 
+-static uint16_t *g_fba_frame      = NULL;
+-static uint16_t *g_fba_rotate_buf = NULL;
++static uint32_t *g_fba_frame      = NULL;
++static uint32_t *g_fba_rotate_buf = NULL;
+ static int16_t g_audio_buf[AUDIO_SEGMENT_LENGTH * 2];
+ 
+ static uint16_t rotate_buf_width  = 0;
+@@ -1842,7 +1842,7 @@
+    int width, height;
+    BurnDrvGetFullSize(&width, &height);
+    pBurnDraw = (uint8_t*)g_fba_frame;
+-   nBurnPitch = width * sizeof(uint16_t);
++   nBurnPitch = width * sizeof(uint32_t);
+    nSkipFrame = 0;
+ 
+    poll_input();
+@@ -1902,8 +1902,8 @@
+       /* Perform software-based display rotation */
+       if (!nSkipFrame)
+       {
+-         uint16_t *in_ptr  = g_fba_frame;
+-         uint16_t *out_ptr = g_fba_rotate_buf;
++         uint32_t *in_ptr  = g_fba_frame;
++         uint32_t *out_ptr = g_fba_rotate_buf;
+          size_t x, y;
+ 
+          for (y = 0; y < height; y++)
+@@ -1911,10 +1911,10 @@
+                *(out_ptr + (y + rotate_buf_margin) + (((width - 1) - x) * rotate_buf_width)) =
+                      *(in_ptr + x + (y * width));
+ 
+-         video_cb(g_fba_rotate_buf, rotate_buf_width, width, rotate_buf_width * sizeof(uint16_t));
++         video_cb(g_fba_rotate_buf, rotate_buf_width, width, rotate_buf_width * sizeof(uint32_t));
+       }
+       else
+-         video_cb(NULL, rotate_buf_width, width, rotate_buf_width * sizeof(uint16_t));
++         video_cb(NULL, rotate_buf_width, width, rotate_buf_width * sizeof(uint32_t));
+    }
+ 
+    if (low_pass_enabled)
+@@ -2048,7 +2048,7 @@
+    if (!open_archive())
+       return false;
+ 
+-   nBurnBpp = 2;
++   nBurnBpp = 4;
+    nFMInterpolation = 3;
+    nInterpolation = 3;
+ 
+@@ -2059,7 +2059,7 @@
+ 
+    int width, height;
+    BurnDrvGetFullSize(&width, &height);
+-   nBurnPitch = width * sizeof(uint16_t);
++   nBurnPitch = width * sizeof(uint32_t);
+ 
+    unsigned drv_flags = BurnDrvGetFlags();
+ 
+@@ -2101,20 +2101,17 @@
+          rotate_buf_width  = height;
+          rotate_buf_margin = 0;
+ #endif
+-         g_fba_rotate_buf = (uint16_t*)calloc(1,
+-               (uint32_t)rotate_buf_width * (uint32_t)rotate_buf_height * sizeof(uint16_t));
++         g_fba_rotate_buf = (uint32_t*)calloc(1,
++               (uint32_t)rotate_buf_width * (uint32_t)rotate_buf_height * sizeof(uint32_t));
+       }
+    }
+ 
+    VidRecalcPal();
+ 
+-#ifdef FRONTEND_SUPPORTS_RGB565
+-   enum retro_pixel_format fmt = RETRO_PIXEL_FORMAT_RGB565;
+-
+-   if(environ_cb(RETRO_ENVIRONMENT_SET_PIXEL_FORMAT, &fmt))
+-      if (log_cb)
+-         log_cb(RETRO_LOG_INFO, "Frontend supports RGB565 - will use that instead of XRGB1555.\n");
+-#endif
++enum retro_pixel_format fmt = RETRO_PIXEL_FORMAT_XRGB8888;
++   if (!environ_cb(RETRO_ENVIRONMENT_SET_PIXEL_FORMAT, &fmt))
++      return false;
++   if (log_cb) log_cb(RETRO_LOG_INFO, "Native XRGB8888 video enabled.\n");
+ 
+    return true;
+ }
+@@ -2229,7 +2226,7 @@
+       /* Note: The video buffer has to be oversized
+        * like this (i.e. not just width x height) because
+        * some games actually write into the excess space... */
+-      g_fba_frame = (uint16_t*)malloc(0x400 * 0x400 * sizeof(uint16_t));
++      g_fba_frame = (uint32_t*)malloc(0x400 * 0x400 * sizeof(uint32_t));
+ 
+       retval = true;
+    }
+--- a/src/burner/libretro/burn_libretro_opts.h
++++ b/src/burner/libretro/burn_libretro_opts.h
+@@ -4,15 +4,10 @@
+ #define BurnHighCol LIBRETRO_COLOR_CONVERT
+ #define BurnHighColSwitch LIBRETRO_COLOR_CONVERT_SWITCH
+ 
+-#ifdef FRONTEND_SUPPORTS_RGB565
+-#define LIBRETRO_COLOR_15BPP_XBGR(color, unused) (((color & 0x001f) << 11) | ((color & 0x03e0) << 1) | ((color & 0x7c00) >> 10))
+-#define LIBRETRO_COLOR_CONVERT(r, g, b, a) (((r << 8) & 0xf800) | ((g << 3) & 0x07e0) | ((b >> 3) & 0x001f))
+-#define LIBRETRO_COLOR_CONVERT_SWITCH(r, g, b, a) (nBurnBpp == 2) ? (((r << 8) & 0xf800) | ((g << 3) & 0x07e0) | ((b >> 3) & 0x001f)) : (((r << 16) & 0xff0000) | ((g << 8) & 0x00ff00) | ((b) & 0x0000ff))
+-#else
+-#define LIBRETRO_COLOR_15BPP_XBGR(color, unused) ((((color & 0x1f) << 10) | (((color & 0x3e0) >> 5) << 5) | (((color & 0x7c00) >> 10))) & 0x7fff)
+-#define LIBRETRO_COLOR_CONVERT(r, g, b, a) (((r << 7) & 0x7c00) | ((g << 2) & 0x03e0) | ((b >> 3) & 0x001f))
+-#define LIBRETRO_COLOR_CONVERT_SWITCH(r, g, b, a) (nBurnBpp == 2) ? (((r << 7) & 0x7c00) | ((g << 2) & 0x03e0) | ((b >> 3) & 0x001f)) : (((r << 16) & 0xff0000) | ((g << 8) & 0x00ff00) | ((b) & 0x0000ff))
+-#endif
++// Native Magic Box surfaces use one 32-bit word per pixel.
++#define LIBRETRO_COLOR_CONVERT(r, g, b, a) (0xff000000U | (((unsigned)(r) & 255) << 16) | (((unsigned)(g) & 255) << 8) | ((unsigned)(b) & 255))
++#define LIBRETRO_COLOR_CONVERT_SWITCH(r, g, b, a) LIBRETRO_COLOR_CONVERT(r, g, b, a)
++#define LIBRETRO_COLOR_15BPP_XBGR(c, unused) (0xff000000U | (((((c) & 31) << 3) | (((c) & 31) >> 2)) << 16) | ((((((c) >> 5) & 31) << 3) | ((((c) >> 5) & 31) >> 2)) << 8) | (((((c) >> 10) & 31) << 3) | ((((c) >> 10) & 31) >> 2)))
+ 
+ extern char g_rom_dir[1024];
+ extern char g_save_dir[1024];
+--- a/makefile.libretro
++++ b/makefile.libretro
+@@ -435,8 +435,8 @@
+ CFLAGS += -O0 -g
+ CXXFLAGS += -O0 -g
+ else
+-CFLAGS += -O2 -DNDEBUG
+-CXXFLAGS += -O2 -DNDEBUG
++CFLAGS += -O3 -flto -fno-semantic-interposition -DNDEBUG
++CXXFLAGS += -O3 -flto -fno-semantic-interposition -DNDEBUG
+ endif
+ 
+ ifeq ($(platform), sncps3)
+--- a/src/burn/burnint.h
++++ b/src/burn/burnint.h
+@@ -83,7 +83,7 @@
+ // ---------------------------------------------------------------------------
+ // Plotting pixels
+ 
+-#define PutPix(pPix, c) (*((UINT16*)pPix) = (UINT16)c)
++#define PutPix(pPix, c) (*((UINT32*)pPix) = (UINT32)c)
+ 
+ // ---------------------------------------------------------------------------
+ // Setting up cpus for cheats
+--- a/src/dep/generated/ctv.h
++++ b/src/dep/generated/ctv.h
+@@ -1,6 +1,6 @@
+ #define CU_MASK  (0)
+ 
+-#define CU_BPP   (2)
++#define CU_BPP   (4)
+ 
+ #define CU_SIZE  (8)
+ 
+@@ -168,7 +168,7 @@
+ 
+ #define CU_MASK  (1)
+ 
+-#define CU_BPP   (2)
++#define CU_BPP   (4)
+ 
+ #define CU_SIZE  (8)
+ 
+@@ -332,7 +332,7 @@
+ 
+ #define CU_MASK  (2)
+ 
+-#define CU_BPP   (2)
++#define CU_BPP   (4)
+ 
+ #define CU_SIZE  (8)
+ 
+--- a/src/burn/drv/capcom/ctv_do.h
++++ b/src/burn/drv/capcom/ctv_do.h
+@@ -97,6 +97,14 @@
+   #define PLOT { *((UINT16 *)pPix)=(UINT16)c; }
+   #define ADV pPix+=2
+  #endif
++#elif CU_BPP==4
++ #if CU_MASK==1
++  #define PLOT { if(*pPixZ < ZValue) { *((UINT32 *)pPix)=c; *pPixZ=ZValue; } }
++  #define ADV { pPix+=4; pPixZ++; }
++ #else
++  #define PLOT { *((UINT32 *)pPix)=c; }
++  #define ADV pPix+=4
++ #endif
+ #else
+  #error Unsupported CU_BPP
+ #endif
+--- a/src/burn/drv/capcom/cps_draw.cpp
++++ b/src/burn/drv/capcom/cps_draw.cpp
+@@ -309,8 +309,8 @@
+ {
+    INT32 i;
+    UINT32* pClear = (UINT32*)pBurnDraw;
+-   UINT32 nColour = CpsPal[0xbff ^ 15] | CpsPal[0xbff ^ 15] << 16;
+-   for (i = 0; i < 384 * 224 / 16; i++)
++   UINT32 nColour = CpsPal[0xbff ^ 15];
++   for (i = 0; i < 384 * 224 / 8; i++)
+    {
+       *pClear++ = nColour;
+       *pClear++ = nColour;

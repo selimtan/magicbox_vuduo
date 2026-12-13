@@ -1,0 +1,23 @@
+Subject: Bound repeated OpenBOR model weapon declarations
+Upstream-Status: Pending
+
+--- a/engines/6391/openbor.c
++++ b/engines/6391/openbor.c
+@@ -7950,9 +7950,15 @@
+ 
+     if(!newchar->weapon)
+     {
+-        newchar->weapon = malloc(sizeof(*newchar->weapon) * newchar->numweapons);
+-        memset(newchar->weapon, 0xFF, sizeof(*newchar->weapon)*newchar->numweapons);
++        /* A later declaration may use more slots, including on a model
++         * that shares this array. Keep its address stable for those aliases. */
++        const size_t bytes = sizeof(*newchar->weapon) * (MAX_ARG_COUNT - 1);
++        newchar->weapon = malloc(bytes);
++        if (!newchar->weapon)
++            borShutdown(1, "Could not allocate model weapon list.\n");
++        memset(newchar->weapon, 0xFF, bytes);
+         newchar->ownweapons = 1;
++        addFreeType(newchar, MF_WEAPONS);
+     }
+     for(weap = 0; weap < newchar->numweapons ; weap++)
+     {

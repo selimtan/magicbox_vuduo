@@ -1,0 +1,1501 @@
+Subject: [PATCH] Native Magic Box Linux computer core integration
+Upstream-Status: Inappropriate [native OS integration]
+
+--- a/Src/C64.cpp
++++ b/Src/C64.cpp
+@@ -752,8 +752,10 @@
+ }
+ 
+ /*  Vertical blank: Poll keyboard and joysticks, update window */
++unsigned magicboxFrameCounter=0;
+ void C64::VBlank(bool draw_frame)
+ {
++   ++magicboxFrameCounter;
+    // Poll keyboard
+    TheDisplay->PollKeyboard(
+          TheCIA1->KeyMatrix, TheCIA1->RevMatrix, &joykey);
+@@ -812,7 +814,7 @@
+                RETRO_DEVICE_ID_JOYPAD_UP))
+          j &= 0xfe;
+       if (input_state_cb(port, RETRO_DEVICE_JOYPAD, 0,
+-               RETRO_DEVICE_ID_JOYPAD_A))
++               RETRO_DEVICE_ID_JOYPAD_B))
+          j &= 0xef;
+       return j;
+    }
+--- a/Src/Display.cpp
++++ b/Src/Display.cpp
+@@ -336,7 +336,7 @@
+ 
+ int init_graphics(void)
+ {
+-	screen         = (retro_Surface*)malloc( sizeof(retro_Surface*) );
++	screen         = (retro_Surface*)malloc( sizeof(retro_Surface) );
+ 	screen->pixels = (unsigned char*)malloc(DISPLAY_X *( DISPLAY_Y + 16) );
+ 	screen->h      = DISPLAY_Y+16;
+ 	screen->w      = DISPLAY_X ;
+@@ -397,8 +397,8 @@
+ 	if(screen)
+    {
+       free(screen->pixels);
+-      free(screen);
+       screen->pixels = NULL;
++      free(screen);
+       screen         = NULL;
+    }
+ }
+--- a/Src/Prefs.cpp
++++ b/Src/Prefs.cpp
+@@ -63,7 +63,7 @@
+ 
+    SpritesOn          = true;
+    SpriteCollisions   = true;
+-   JoystickSwap       = false;
++   JoystickSwap       = true;
+    LimitSpeed         = true;
+    FastReset          = false;
+    CIAIRQHack         = false;
+@@ -79,7 +79,7 @@
+    SystemMemory       = false;
+    AlwaysCopy         = false;
+    SystemKeys         = true;
+-   ShowLEDs           = true;
++   ShowLEDs           = false;
+ }
+ 
+ 
+--- a/Src/VIC.cpp
++++ b/Src/VIC.cpp
+@@ -589,6 +589,8 @@
+ 	bad_lines_enabled = vd->bad_line_enable;
+ 	lp_triggered = vd->lp_triggered;
+ 	border_on = vd->border_on;
++    chunky_line_start=the_display->BitmapBase();
++    xmod=the_display->BitmapXMod();
+ }
+ 
+ 
+@@ -920,8 +922,8 @@
+    vc_base      = 0;
+    lp_triggered = false;
+ 
+-   if (!(frame_skipped = --skip_counter))
+-      skip_counter = ThePrefs.SkipFrames;
++   frame_skipped=false;
++   skip_counter=1;
+ 
+    the_c64->VBlank(!frame_skipped);
+ 
+--- a/Src/libretro-common/streams/file_stream_transforms.c
++++ b/Src/libretro-common/streams/file_stream_transforms.c
+@@ -115,7 +115,9 @@
+ int64_t rfwrite(void const* buffer,
+    size_t elem_size, size_t elem_count, RFILE* stream)
+ {
+-   return filestream_write(stream, buffer, elem_size * elem_count);
++   if (!elem_size || !elem_count) return 0;
++   int64_t written=filestream_write(stream, buffer, elem_size * elem_count);
++   return written<0 ? 0 : written/elem_size;
+ }
+ 
+ int rfputc(int character, RFILE * stream)
+--- a/libretro/core/core-mapper.cpp
++++ b/libretro/core/core-mapper.cpp
+@@ -1,327 +1,208 @@
+-#include <libretro.h>
+-#include "libretro-core.h"
+-#include "retroscreen.h"
+-
+-#ifdef __CELLOS_LV2__
+-#include "sys/sys_time.h"
+-#include "sys/timer.h"
+-#else
+-#include <sys/types.h>
+-#include <sys/time.h>
+-#include <time.h>
+-#endif
+-
+-#include "main.h"
+-#include "C64.h"
+-#include "Display.h"
+-#include "Prefs.h"
+-
+-/* forward declarations */
+-extern C64 *TheC64;
+-
+-extern void Screen_SetFullUpdate(int scr);
+-extern bool Dialog_DoProperty(void);
+-#ifdef NO_LIBCO
+-extern void retro_run_gui(void);
+-#endif
+-
+-//VIDEO
+-#ifdef  RENDER16B
+-uint16_t Retro_Screen[1024*1024];
+-#else
+-unsigned int Retro_Screen[1024*1024];
+-#endif 
+-
+-//SOUND
+-short signed int SNDBUF[1024*2];
+-int snd_sampler = 44100 / 50;
+-
+-//PATH
+-char RPATH[512];
+-
+-//EMU FLAGS
+-int NPAGE=-1, KCOL=1, BKGCOLOR=0;
+-int SHOWKEY=-1;
+-
+-int SHIFTON=-1,MOUSE_EMULATED=-1,PAS=4;
+-int SND=1; /* SOUND ON/OFF */
+-int pauseg=0; // enter_gui
+-int touch=-1; // GUI mouse button
+-//JOY
+-int al[2][2]; /* Left  analog Stick 1 */
+-int ar[2][2]; /* Right analog Stick 1 */
+-unsigned char MXjoy[2]; /* joy */
+-int NUMjoy=1;
+-int slowdown = 0;
+-
+-//MOUSE
+-int gmx, gmy;      /* GUI mouse coordinates */
+-
+-//KEYBOARD
+-char Key_Sate[512];
+-char Key_Sate2[512];
+-
+-static int mbt[16]={0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0};
+-
+-//STATS GUI
+-int BOXDEC = 32+2;
+-int STAT_BASEY;
+-
+-retro_input_state_t input_state_cb;
+-static retro_input_poll_t input_poll_cb;
+-
+-void retro_set_input_state(retro_input_state_t cb)
+-{
+-   input_state_cb = cb;
+-}
+-
+-void retro_set_input_poll(retro_input_poll_t cb)
+-{
+-   input_poll_cb = cb;
+-}
+-
+-/* in milliseconds */
+-static long GetTicks(void)
+-{
+-#ifndef _ANDROID_
+-#ifdef __CELLOS_LV2__
+-
+-   //#warning "GetTick PS3\n"
+-
+-   unsigned long	ticks_micro;
+-   uint64_t secs;
+-   uint64_t nsecs;
+-
+-   sys_time_get_current_time(&secs, &nsecs);
+-   ticks_micro =  secs * 1000000UL + (nsecs / 1000);
+-
+-   return ticks_micro/1000;
+-#else
+-   struct timeval tv;
+-   gettimeofday (&tv, NULL);
+-   return (tv.tv_sec*1000000 + tv.tv_usec)/1000;
+-#endif
+-
+-#else
+-
+-   struct timespec now;
+-   clock_gettime(CLOCK_MONOTONIC, &now);
+-   return (now.tv_sec*1000000 + now.tv_nsec/1000)/1000;
+-#endif
+-} 
+-
+-//NO SURE FIND BETTER WAY TO COME BACK IN MAIN THREAD IN HATARI GUI
+-void gui_poll_events(void)
+-{
+-   static unsigned long Ktime       = 0;
+-   static unsigned long LastFPSTime = 0;
+-   Ktime                            = GetTicks();
+-
+-   if(Ktime - LastFPSTime >= 1000/50)
+-   {
+-      slowdown    = 0;
+-      LastFPSTime = Ktime;
+-#ifndef NO_LIBCO		
+-      co_switch(mainThread);
+-#else
+-      //FIXME nolibco Gui endless loop -> no retro_run() call
+-      retro_run_gui();
+-#endif
+-   }
+-}
+-
+-void enter_gui(void)
+-{
+-   Dialog_DoProperty();
+-   pauseg=0;
+-}
+-
+-void pause_select(void)
+-{
+-   static int firstps = 0;
+-   if (pauseg == 1 && firstps == 0)
+-   {
+-      firstps = 1;
+-      enter_gui();
+-      firstps = 0;
+-   }
+-}
+-
+-void texture_uninit(void)
+-{
+-}
+-
+-void texture_init(void)
+-{
+-   memset(Retro_Screen, 0, sizeof(Retro_Screen));
+-
+-   gmx = (retrow/2)-1;
+-   gmy = (retroh/2)-1;
+-}
+-
+-
+-void Process_key(uint8 *key_matrix, uint8 *rev_matrix, uint8 *joystick)
+-{
+-   int i;
+-
+-   for(i = 0; i < 320; i++)
+-   {
+-      Key_Sate[i] = input_state_cb(0, RETRO_DEVICE_KEYBOARD, 0, i) 
+-	      ? 0x80: 0;
+-
+-      if(Key_Sate[i] && Key_Sate2[i] == 0)
+-      {
+-         if(i == RETROK_RALT) /* Modifier pressed? */
+-         { 
+-            Key_Sate2[i]=1;
+-            continue;
+-         }
+-
+-         TheC64->TheDisplay->Keymap_KeyDown(
+-               i,key_matrix,rev_matrix,joystick);
+-
+-         /* Key down */
+-         Key_Sate2[i] = 1;
+-      }
+-      else if ( !Key_Sate[i] && Key_Sate2[i]==1 )
+-      {
+-         if(i == RETROK_RALT) /* Modifier pressed? */
+-         {
+-            Key_Sate2[i]=0;
+-            continue;
+-         }
+-
+-         TheC64->TheDisplay->Keymap_KeyUp(
+-               i,key_matrix,rev_matrix,joystick);
+-
+-         /* Key up */
+-         Key_Sate2[i] = 0;
+-      }
+-   }
+-}
+-
+-int Retro_PollEvent(uint8 *key_matrix, uint8 *rev_matrix, uint8 *joystick)
+-{
+-   //   RETRO        B    Y    SLT  STA  UP   DWN  LEFT RGT  A    X    L    R    L2   R2   L3   R3
+-   //   INDEX        0    1    2    3    4    5    6    7    8    9    10   11   12   13   14   15
+-   //   C64          BOOT VKB  M/J  R/S  UP   DWN  LEFT RGT  B1   GUI  F7   F1   F5   F3   SPC  1 
+-   int mouse_l;
+-   int mouse_r;
+-   int i;
+-   static int mmbL = 0;
+-   static int mmbR = 0;
+-   int SAVPAS      = PAS;	
+-   int16_t mouse_x = 0;
+-   int16_t mouse_y = 0;
+-
+-   input_poll_cb();
+-
+-   if (SHOWKEY == -1 && pauseg == 0)
+-      Process_key(key_matrix,rev_matrix,joystick);
+-
+-   if (pauseg==0)
+-   {
+-      /*
+-         i=0;//Autoboot
+-         if ( input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, i) && mbt[i]==0 )
+-         mbt[i]=1;
+-         else if ( mbt[i]==1 && ! input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, i) )
+-         {
+-         mbt[i]=0;
+-         kbd_buf_feed("\rLOAD\":*\",8,1:\rRUN\r\0");
+-         autoboot=true; 
+-         }
+-       */
+-
+-      i = 1; // show vkbd toggle
+-
+-      if (          mbt[i] == 0
+-                && input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, i))
+-         mbt[i]  = 1;
+-      else if (     mbt[i] == 1 
+-                && !input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, i))
+-      {
+-         mbt[i]  = 0;
+-         SHOWKEY = -SHOWKEY;
+-
+-         Screen_SetFullUpdate(0);  
+-      }
+-   }
+-
+-   i = 2;//mouse/joy toggle
+- 
+-   if ( input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, i) && mbt[i]==0 )
+-      mbt[i]         = 1;
+-   else if ( mbt[i]==1 && ! input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, i) )
+-   {
+-      mbt[i]         = 0;
+-      MOUSE_EMULATED = -MOUSE_EMULATED;
+-   }
+-
+-   if (MOUSE_EMULATED == 1)
+-   {
+-      if (slowdown > 0)
+-         return 1;
+-
+-      if (input_state_cb(0, RETRO_DEVICE_JOYPAD, 0,
+-               RETRO_DEVICE_ID_JOYPAD_RIGHT))
+-         mouse_x += PAS;
+-      if (input_state_cb(0, RETRO_DEVICE_JOYPAD, 0,
+-               RETRO_DEVICE_ID_JOYPAD_LEFT))
+-         mouse_x -= PAS;
+-      if (input_state_cb(0, RETRO_DEVICE_JOYPAD, 0,
+-               RETRO_DEVICE_ID_JOYPAD_DOWN))
+-         mouse_y += PAS;
+-      if (input_state_cb(0, RETRO_DEVICE_JOYPAD, 0,
+-               RETRO_DEVICE_ID_JOYPAD_UP))
+-         mouse_y -= PAS;
+-      mouse_l    = input_state_cb(0, RETRO_DEVICE_JOYPAD, 0,
+-            RETRO_DEVICE_ID_JOYPAD_A);
+-      mouse_r    = input_state_cb(0, RETRO_DEVICE_JOYPAD, 0,
+-            RETRO_DEVICE_ID_JOYPAD_B);
+-
+-      PAS=SAVPAS;
+-
+-      slowdown=1;
+-   }
+-   else
+-   {
+-      mouse_x    = input_state_cb(0, RETRO_DEVICE_MOUSE, 0,
+-            RETRO_DEVICE_ID_MOUSE_X);
+-      mouse_y    = input_state_cb(0, RETRO_DEVICE_MOUSE, 0,
+-            RETRO_DEVICE_ID_MOUSE_Y);
+-      mouse_l    = input_state_cb(0, RETRO_DEVICE_MOUSE, 0,
+-            RETRO_DEVICE_ID_MOUSE_LEFT);
+-      mouse_r    = input_state_cb(0, RETRO_DEVICE_MOUSE, 0,
+-            RETRO_DEVICE_ID_MOUSE_RIGHT);
+-   }
+-
+-   if (mmbL == 0 && mouse_l)
+-   {
+-      mmbL  = 1;
+-      touch = 1;
+-   }
+-   else if (mmbL == 1 && !mouse_l)
+-   {
+-      mmbL  = 0;
+-      touch = -1;
+-   }
+-
+-   if (mmbR == 0 && mouse_r)
+-      mmbR = 1;		
+-   else if (mmbR == 1 && !mouse_r)
+-      mmbR = 0;
+-
+-   gmx += mouse_x;
+-   gmy += mouse_y;
+-   if(gmx < 0)
+-      gmx = 0;
+-   if(gmx > retrow-1)
+-      gmx = retrow-1;
+-   if(gmy < 0)
+-      gmy = 0;
+-   if(gmy > retroh-1)
+-      gmy = retroh-1;
+-
+-   return 1;
+-}
++#include <libretro.h>
++#include "libretro-core.h"
++#include "retroscreen.h"
++
++#ifdef __CELLOS_LV2__
++#include "sys/sys_time.h"
++#include "sys/timer.h"
++#else
++#include <sys/types.h>
++#include <sys/time.h>
++#include <time.h>
++#endif
++
++#include "main.h"
++#include "C64.h"
++#include "Display.h"
++#include "Prefs.h"
++
++/* forward declarations */
++extern C64 *TheC64;
++
++extern void Screen_SetFullUpdate(int scr);
++extern bool Dialog_DoProperty(void);
++#ifdef NO_LIBCO
++extern void retro_run_gui(void);
++#endif
++
++//VIDEO
++#ifdef  RENDER16B
++uint16_t Retro_Screen[1024*1024];
++#else
++unsigned int Retro_Screen[1024*1024];
++#endif 
++
++//SOUND
++short signed int SNDBUF[1024*2];
++int snd_sampler = 44100 / 50;
++
++//PATH
++char RPATH[512];
++
++//EMU FLAGS
++int NPAGE=-1, KCOL=1, BKGCOLOR=0;
++int SHOWKEY=-1;
++
++int SHIFTON=-1,MOUSE_EMULATED=-1,PAS=4;
++int SND=1; /* SOUND ON/OFF */
++int pauseg=0; // enter_gui
++int touch=-1; // GUI mouse button
++//JOY
++int al[2][2]; /* Left  analog Stick 1 */
++int ar[2][2]; /* Right analog Stick 1 */
++unsigned char MXjoy[2]; /* joy */
++int NUMjoy=1;
++int slowdown = 0;
++
++//MOUSE
++int gmx, gmy;      /* GUI mouse coordinates */
++
++//KEYBOARD
++char Key_Sate[512];
++char Key_Sate2[512];
++
++static int mbt[16]={0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0};
++
++//STATS GUI
++int BOXDEC = 32+2;
++int STAT_BASEY;
++
++retro_input_state_t input_state_cb;
++static retro_input_poll_t input_poll_cb;
++
++void retro_set_input_state(retro_input_state_t cb)
++{
++   input_state_cb = cb;
++}
++
++void retro_set_input_poll(retro_input_poll_t cb)
++{
++   input_poll_cb = cb;
++}
++
++/* in milliseconds */
++static long GetTicks(void)
++{
++#ifndef _ANDROID_
++#ifdef __CELLOS_LV2__
++
++   //#warning "GetTick PS3\n"
++
++   unsigned long	ticks_micro;
++   uint64_t secs;
++   uint64_t nsecs;
++
++   sys_time_get_current_time(&secs, &nsecs);
++   ticks_micro =  secs * 1000000UL + (nsecs / 1000);
++
++   return ticks_micro/1000;
++#else
++   struct timeval tv;
++   gettimeofday (&tv, NULL);
++   return (tv.tv_sec*1000000 + tv.tv_usec)/1000;
++#endif
++
++#else
++
++   struct timespec now;
++   clock_gettime(CLOCK_MONOTONIC, &now);
++   return (now.tv_sec*1000000 + now.tv_nsec/1000)/1000;
++#endif
++} 
++
++//NO SURE FIND BETTER WAY TO COME BACK IN MAIN THREAD IN HATARI GUI
++void gui_poll_events(void)
++{
++   static unsigned long Ktime       = 0;
++   static unsigned long LastFPSTime = 0;
++   Ktime                            = GetTicks();
++
++   if(Ktime - LastFPSTime >= 1000/50)
++   {
++      slowdown    = 0;
++      LastFPSTime = Ktime;
++#ifndef NO_LIBCO		
++      co_switch(mainThread);
++#else
++      //FIXME nolibco Gui endless loop -> no retro_run() call
++      retro_run_gui();
++#endif
++   }
++}
++
++void enter_gui(void)
++{
++   Dialog_DoProperty();
++   pauseg=0;
++}
++
++void pause_select(void)
++{
++   static int firstps = 0;
++   if (pauseg == 1 && firstps == 0)
++   {
++      firstps = 1;
++      enter_gui();
++      firstps = 0;
++   }
++}
++
++void texture_uninit(void)
++{
++}
++
++void texture_init(void)
++{
++   memset(Retro_Screen, 0, sizeof(Retro_Screen));
++
++   gmx = (retrow/2)-1;
++   gmy = (retroh/2)-1;
++}
++
++
++void Process_key(uint8 *key_matrix, uint8 *rev_matrix, uint8 *joystick)
++{
++   int i;
++
++   for(i = 0; i < 320; i++)
++   {
++      Key_Sate[i] = input_state_cb(0, RETRO_DEVICE_KEYBOARD, 0, i) 
++	      ? 0x80: 0;
++
++      if(Key_Sate[i] && Key_Sate2[i] == 0)
++      {
++         if(i == RETROK_RALT) /* Modifier pressed? */
++         { 
++            Key_Sate2[i]=1;
++            continue;
++         }
++
++         TheC64->TheDisplay->Keymap_KeyDown(
++               i,key_matrix,rev_matrix,joystick);
++
++         /* Key down */
++         Key_Sate2[i] = 1;
++      }
++      else if ( !Key_Sate[i] && Key_Sate2[i]==1 )
++      {
++         if(i == RETROK_RALT) /* Modifier pressed? */
++         {
++            Key_Sate2[i]=0;
++            continue;
++         }
++
++         TheC64->TheDisplay->Keymap_KeyUp(
++               i,key_matrix,rev_matrix,joystick);
++
++         /* Key up */
++         Key_Sate2[i] = 0;
++      }
++   }
++}
++
++int Retro_PollEvent(uint8 *key_matrix, uint8 *rev_matrix, uint8 *joystick)
++{
++    input_poll_cb();
++    Process_key(key_matrix,rev_matrix,joystick);
++    return 1;
++}
+--- a/libretro/core/libretro.cpp
++++ b/libretro/core/libretro.cpp
+@@ -1,419 +1,440 @@
+-#include <stdarg.h>
+-#include <libretro.h>
+-#include <compat/strl.h>
+-
+-#include "libretro-core.h"
+-#include "libretro_core_options.h"
+-
+-#ifdef NO_LIBCO
+-#include "main.h"
+-#include "C64.h"
+-#include "Display.h"
+-#include "Prefs.h"
+-#else
+-cothread_t mainThread;
+-cothread_t emuThread;
+-#endif
+-
+-int CROP_WIDTH;
+-int CROP_HEIGHT;
+-int VIRTUAL_WIDTH;
+-int retrow=1024; 
+-int retroh=1024;
+-
+-#ifdef NO_LIBCO
+-extern C64 *TheC64;
+-extern void quit_frodo_emu(void);
+-#endif
+-
+-extern int SHIFTON,pauseg,SND ,snd_sampler;
+-extern short signed int SNDBUF[1024*2];
+-extern char RPATH[512];
+-
+-#include "cmdline.c"
+-
+-extern void texture_init(void);
+-extern void texture_uninit(void);
+-
+-const char *retro_save_directory;
+-const char *retro_system_directory;
+-const char *retro_content_directory;
+-
+-static retro_video_refresh_t video_cb;
+-static retro_audio_sample_t audio_cb;
+-static retro_audio_sample_batch_t audio_batch_cb;
+-static retro_environment_t environ_cb;
+-static void RETRO_CALLCONV fallback_log(enum retro_log_level level, const char *fmt, ...);
+-retro_log_printf_t log_cb = fallback_log;
+-
+-static void RETRO_CALLCONV fallback_log(
+-      enum retro_log_level level, const char *fmt, ...) { }
+-
+-void retro_set_environment(retro_environment_t cb)
+-{
+-   struct retro_log_callback log;
+-   bool no_rom = true;
+-
+-   environ_cb = cb;
+-
+-   if (environ_cb(RETRO_ENVIRONMENT_GET_LOG_INTERFACE, &log))
+-     log_cb = log.log;
+-
+-   libretro_set_core_options(environ_cb);
+-
+-   cb(RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME, &no_rom);
+-}
+-
+-static void update_variables(void)
+-{
+-   struct retro_variable var;
+-   var.key   = "frodo_resolution";
+-   var.value = NULL;
+-
+-   if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
+-   {
+-      char *pch;
+-      char str[100];
+-      strlcpy(str, var.value, sizeof(str));
+-
+-      pch = strtok(str, "x");
+-      if (pch)
+-         retrow = strtoul(pch, NULL, 0);
+-      pch = strtok(NULL, "x");
+-      if (pch)
+-         retroh = strtoul(pch, NULL, 0);
+-
+-      //FIXME remove force 384x288
+-      retrow        = WINDOW_WIDTH;
+-      retroh        = WINDOW_HEIGHT;
+-      CROP_WIDTH    = retrow;
+-      CROP_HEIGHT   = (retroh-80);
+-      VIRTUAL_WIDTH = retrow;
+-      texture_init();
+-      //reset_screen();
+-   }
+-}
+-
+-static void retro_wrap_emulator(void)
+-{
+-   pre_main(RPATH);
+-#ifndef NO_LIBCO
+-   pauseg=-1;
+-
+-   environ_cb(RETRO_ENVIRONMENT_SHUTDOWN, 0); 
+-
+-   // Were done here
+-   co_switch(mainThread);
+-
+-   // Dead emulator, but libco says not to return
+-   while(1)
+-      co_switch(mainThread);
+-#endif
+-}
+-
+-void Emu_init(void)
+-{
+-   update_variables();
+-
+-   memset(Key_Sate,0,512);
+-   memset(Key_Sate2,0,512);
+-
+-#ifndef NO_LIBCO
+-   if(!emuThread && !mainThread)
+-   {
+-      mainThread = co_active();
+-      emuThread = co_create(65536*sizeof(void*), retro_wrap_emulator);
+-   }
+-#else
+-   retro_wrap_emulator();
+-#endif
+-
+-}
+-
+-void Emu_uninit(void)
+-{
+-#ifdef NO_LIBCO
+-   quit_frodo_emu();
+-#endif
+-   texture_uninit();
+-}
+-
+-void retro_shutdown_core(void)
+-{
+-#ifdef NO_LIBCO
+-	quit_frodo_emu();
+-#endif
+-   texture_uninit();
+-   environ_cb(RETRO_ENVIRONMENT_SHUTDOWN, NULL);
+-}
+-
+-/* TODO/FIXME - implement this */
+-void retro_reset(void) { }
+-
+-void retro_init(void)
+-{    	
+-   const char *save_dir        = NULL;
+-   const char *content_dir     = NULL;
+-   const char *system_dir      = NULL;
+-#ifndef RENDER16B
+-   enum retro_pixel_format fmt = RETRO_PIXEL_FORMAT_XRGB8888;
+-#else
+-   enum retro_pixel_format fmt = RETRO_PIXEL_FORMAT_RGB565;
+-#endif
+-
+-   // if defined, use the system directory			
+-   if (environ_cb(RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY, &system_dir) && system_dir)
+-      retro_system_directory = system_dir;		
+-
+-   // if defined, use the system directory			
+-   if (environ_cb(RETRO_ENVIRONMENT_GET_CONTENT_DIRECTORY, &content_dir) && content_dir)
+-      retro_content_directory = content_dir;		
+-
+-   // If save directory is defined use it, otherwise use system directory
+-   if (environ_cb(RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY, &save_dir) && save_dir)
+-      retro_save_directory = *save_dir ? save_dir : retro_system_directory;      
+-   else
+-   {
+-      // make retro_save_directory the same in case RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY is not implemented by the frontend
+-      retro_save_directory=retro_system_directory;
+-   }
+-
+-   environ_cb(RETRO_ENVIRONMENT_SET_PIXEL_FORMAT, &fmt);
+-
+-	struct retro_input_descriptor inputDescriptors[] = {
+-		{ 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_A, "A" },
+-		{ 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_B, "B" },
+-		{ 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_X, "X" },
+-		{ 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_Y, "Y" },
+-		{ 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_SELECT, "Select" },
+-		{ 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_START, "Start" },
+-		{ 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_RIGHT, "Right" },
+-		{ 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_LEFT, "Left" },
+-		{ 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_UP, "Up" },
+-		{ 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_DOWN, "Down" },
+-		{ 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R, "R" },
+-		{ 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L, "L" },
+-		{ 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R2, "R2" },
+-		{ 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L2, "L2" },
+-		{ 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R3, "R3" },
+-		{ 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L3, "L3" },
+-		{ 0 }
+-	};
+-	environ_cb(RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS, &inputDescriptors);
+-#ifndef NO_LIBCO
+-   Emu_init();
+-#endif
+-   texture_init();
+-
+-}
+-
+-void retro_deinit(void)
+-{	 
+-   Emu_uninit(); 
+-
+-#ifndef NO_LIBCO
+-   if(emuThread)
+-   {	 
+-      co_delete(emuThread);
+-      emuThread = 0;
+-   }
+-#endif
+-}
+-
+-unsigned retro_api_version(void)
+-{
+-   return RETRO_API_VERSION;
+-}
+-
+-void retro_set_controller_port_device(unsigned port, unsigned device)
+-{
+-   (void)port;
+-   (void)device;
+-}
+-
+-void retro_get_system_info(struct retro_system_info *info)
+-{
+-   memset(info, 0, sizeof(*info));
+-   info->library_name     = "Frodo";
+-   info->library_version  = "V4_2";
+-   info->valid_extensions = "d64|t64|x64|p00|lnx|lyx|zip";
+-   info->need_fullpath    = true;
+-   info->block_extract = false;
+-
+-}
+-
+-void retro_get_system_av_info(struct retro_system_av_info *info)
+-{
+-  struct retro_game_geometry geom = {
+-				     (unsigned int) retrow,
+-				     (unsigned int) retroh,
+-				     1024, 1024,4.0 / 3.0 };
+-   struct retro_system_timing timing = { 50.0, 44100.0 };
+-
+-   info->geometry = geom;
+-   info->timing   = timing;
+-}
+-
+-void retro_set_audio_sample(retro_audio_sample_t cb)
+-{
+-   audio_cb = cb;
+-}
+-
+-void retro_set_audio_sample_batch(retro_audio_sample_batch_t cb)
+-{
+-   audio_batch_cb = cb;
+-}
+-
+-void retro_set_video_refresh(retro_video_refresh_t cb)
+-{
+-   video_cb = cb;
+-}
+-
+-#ifdef NO_LIBCO
+-/* TODO/FIXME - nolibco Gui endless loop -> no retro_run() call */
+-void retro_run_gui(void)
+-{
+-   bool updated = false;
+-
+-   if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE, &updated) && updated)
+-      update_variables();
+-
+-   video_cb(Retro_Screen,retrow,retroh,retrow<<PIXEL_BYTES);
+-}
+-#endif
+-
+-static void (*pulse_handler)(int);
+-
+-void libretro_pulse_handler(void (*handler)(int))
+-{
+-   pulse_handler = handler;
+-}
+-
+-void retro_run(void)
+-{
+-   static int pulse_counter = 0;
+-   int x;
+-
+-   bool updated = false;
+-
+-   if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE,
+-            &updated) && updated)
+-      update_variables();
+-
+-   if (pulse_counter > 20 && pulse_handler)
+-      pulse_handler(0);
+-
+-   if(pauseg==0)
+-   {
+-
+-      if(SND==1)
+-         for(x=0;x<882;x++)
+-            audio_cb(SNDBUF[x],SNDBUF[x]);
+-#ifdef NO_LIBCO
+-#ifndef FRODO_SC
+-      for(x=0;x<312;x++)
+-#else
+-         for(x=0;x<63*312;x++) 
+-#endif
+-            TheC64->thread_func();
+-#endif
+-   }   
+-
+-   video_cb(Retro_Screen,retrow,retroh,retrow<<PIXEL_BYTES);
+-
+-#ifndef NO_LIBCO   
+-   co_switch(emuThread);
+-#endif
+-
+-}
+-
+-bool retro_load_game(const struct retro_game_info *info)
+-{
+-   const char *full_path = NULL;
+-
+-#ifndef NO_LIBCO
+-   if (!mainThread || !emuThread)
+-   {
+-      log_cb(RETRO_LOG_ERROR, "libco init failed\n", __LINE__);
+-      return false;
+-   }
+-#endif
+-
+-   if (info)
+-      full_path = info->path;
+-
+-   if (full_path)
+-     strcpy(RPATH,full_path);
+-   else
+-     memset(RPATH, 0, sizeof(RPATH));
+-
+-   update_variables();
+-
+-#ifdef RENDER16B
+-	memset(Retro_Screen,0,1024*1024*2);
+-#else
+-	memset(Retro_Screen,0,1024*1024*2*2);
+-#endif
+-	memset(SNDBUF,0,1024*2*2);
+-
+-#ifndef NO_LIBCO
+-	co_switch(emuThread);
+-#else
+-	Emu_init();
+-#endif
+-   return true;
+-}
+-
+-void retro_unload_game(void)
+-{
+-   pauseg=0;
+-}
+-
+-unsigned retro_get_region(void)
+-{
+-   return RETRO_REGION_NTSC;
+-}
+-
+-bool retro_load_game_special(
+-      unsigned type, const struct retro_game_info *info, size_t num)
+-{
+-   (void)type;
+-   (void)info;
+-   (void)num;
+-   return false;
+-}
+-
+-size_t retro_serialize_size(void)
+-{
+-   return 0;
+-}
+-
+-bool retro_serialize(void *data_, size_t size)
+-{
+-   return false;
+-}
+-
+-bool retro_unserialize(const void *data_, size_t size)
+-{
+-   return false;
+-}
+-
+-void *retro_get_memory_data(unsigned id)
+-{
+-   return NULL;
+-}
+-
+-size_t retro_get_memory_size(unsigned id)
+-{
+-   return 0;
+-}
+-
+-void retro_cheat_reset(void) { }
+-
+-void retro_cheat_set(unsigned index, bool enabled, const char *code)
+-{
+-   (void)index;
+-   (void)enabled;
+-   (void)code;
+-}
+-
++#include <errno.h>
++#include <stdio.h>
++#include <unistd.h>
++#include <stdarg.h>
++#include <libretro.h>
++#include <compat/strl.h>
++
++#include "libretro-core.h"
++#include "libretro_core_options.h"
++
++#ifdef NO_LIBCO
++#include "main.h"
++#include "C64.h"
++#include "Display.h"
++#include "Prefs.h"
++#else
++cothread_t mainThread;
++cothread_t emuThread;
++#endif
++
++int CROP_WIDTH;
++int CROP_HEIGHT;
++int VIRTUAL_WIDTH;
++int retrow=1024; 
++int retroh=1024;
++
++#ifdef NO_LIBCO
++extern C64 *TheC64;
++extern unsigned magicboxFrameCounter;
++extern void quit_frodo_emu(void);
++#endif
++
++extern int SHIFTON,pauseg,SND ,snd_sampler;
++extern short signed int SNDBUF[1024*2];
++extern char RPATH[512];
++
++#include "cmdline.c"
++
++extern void texture_init(void);
++extern void texture_uninit(void);
++
++const char *retro_save_directory;
++const char *retro_system_directory;
++const char *retro_content_directory;
++
++static retro_video_refresh_t video_cb;
++static retro_audio_sample_t audio_cb;
++static retro_audio_sample_batch_t audio_batch_cb;
++static retro_environment_t environ_cb;
++static void RETRO_CALLCONV fallback_log(enum retro_log_level level, const char *fmt, ...);
++retro_log_printf_t log_cb = fallback_log;
++
++static void RETRO_CALLCONV fallback_log(
++      enum retro_log_level level, const char *fmt, ...) { }
++
++void retro_set_environment(retro_environment_t cb)
++{
++   struct retro_log_callback log;
++   bool no_rom = true;
++
++   environ_cb = cb;
++
++   if (environ_cb(RETRO_ENVIRONMENT_GET_LOG_INTERFACE, &log))
++     log_cb = log.log;
++
++   libretro_set_core_options(environ_cb);
++
++   cb(RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME, &no_rom);
++}
++
++static void update_variables(void)
++{
++   struct retro_variable var;
++   var.key="magicbox_c64_joyport";var.value=NULL;
++   if(environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE,&var)&&var.value)ThePrefs.JoystickSwap=!strcmp(var.value,"2");
++   var.key   = "frodo_resolution";
++   var.value = NULL;
++
++   if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
++   {
++      char *pch;
++      char str[100];
++      strlcpy(str, var.value, sizeof(str));
++
++      pch = strtok(str, "x");
++      if (pch)
++         retrow = strtoul(pch, NULL, 0);
++      pch = strtok(NULL, "x");
++      if (pch)
++         retroh = strtoul(pch, NULL, 0);
++
++      //FIXME remove force 384x288
++      retrow        = WINDOW_WIDTH;
++      retroh        = WINDOW_HEIGHT;
++      CROP_WIDTH    = retrow;
++      CROP_HEIGHT   = (retroh-80);
++      VIRTUAL_WIDTH = retrow;
++      texture_init();
++      //reset_screen();
++   }
++}
++
++static void retro_wrap_emulator(void)
++{
++   pre_main(RPATH);
++#ifndef NO_LIBCO
++   pauseg=-1;
++
++   environ_cb(RETRO_ENVIRONMENT_SHUTDOWN, 0); 
++
++   // Were done here
++   co_switch(mainThread);
++
++   // Dead emulator, but libco says not to return
++   while(1)
++      co_switch(mainThread);
++#endif
++}
++
++void Emu_init(void)
++{
++   update_variables();
++
++   memset(Key_Sate,0,512);
++   memset(Key_Sate2,0,512);
++
++#ifndef NO_LIBCO
++   if(!emuThread && !mainThread)
++   {
++      mainThread = co_active();
++      emuThread = co_create(65536*sizeof(void*), retro_wrap_emulator);
++   }
++#else
++   retro_wrap_emulator();
++#endif
++
++}
++
++void Emu_uninit(void)
++{
++#ifdef NO_LIBCO
++   quit_frodo_emu();
++#endif
++   texture_uninit();
++}
++
++void retro_shutdown_core(void)
++{
++#ifdef NO_LIBCO
++	quit_frodo_emu();
++#endif
++   texture_uninit();
++   environ_cb(RETRO_ENVIRONMENT_SHUTDOWN, NULL);
++}
++
++/* TODO/FIXME - implement this */
++void retro_reset(void) { }
++
++void retro_init(void)
++{    	
++   const char *save_dir        = NULL;
++   const char *content_dir     = NULL;
++   const char *system_dir      = NULL;
++#ifndef RENDER16B
++   enum retro_pixel_format fmt = RETRO_PIXEL_FORMAT_XRGB8888;
++#else
++   enum retro_pixel_format fmt = RETRO_PIXEL_FORMAT_RGB565;
++#endif
++
++   // if defined, use the system directory			
++   if (environ_cb(RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY, &system_dir) && system_dir)
++      retro_system_directory = system_dir;		
++
++   // if defined, use the system directory			
++   if (environ_cb(RETRO_ENVIRONMENT_GET_CONTENT_DIRECTORY, &content_dir) && content_dir)
++      retro_content_directory = content_dir;		
++
++   // If save directory is defined use it, otherwise use system directory
++   if (environ_cb(RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY, &save_dir) && save_dir)
++      retro_save_directory = *save_dir ? save_dir : retro_system_directory;      
++   else
++   {
++      // make retro_save_directory the same in case RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY is not implemented by the frontend
++      retro_save_directory=retro_system_directory;
++   }
++
++   environ_cb(RETRO_ENVIRONMENT_SET_PIXEL_FORMAT, &fmt);
++
++	struct retro_input_descriptor inputDescriptors[] = {
++		{ 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_A, "A" },
++		{ 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_B, "B" },
++		{ 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_X, "X" },
++		{ 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_Y, "Y" },
++		{ 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_SELECT, "Select" },
++		{ 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_START, "Start" },
++		{ 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_RIGHT, "Right" },
++		{ 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_LEFT, "Left" },
++		{ 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_UP, "Up" },
++		{ 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_DOWN, "Down" },
++		{ 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R, "R" },
++		{ 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L, "L" },
++		{ 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R2, "R2" },
++		{ 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L2, "L2" },
++		{ 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R3, "R3" },
++		{ 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L3, "L3" },
++		{ 0 }
++	};
++	environ_cb(RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS, &inputDescriptors);
++#ifndef NO_LIBCO
++   Emu_init();
++#endif
++   texture_init();
++
++}
++
++void retro_deinit(void)
++{	 
++   Emu_uninit(); 
++
++#ifndef NO_LIBCO
++   if(emuThread)
++   {	 
++      co_delete(emuThread);
++      emuThread = 0;
++   }
++#endif
++}
++
++unsigned retro_api_version(void)
++{
++   return RETRO_API_VERSION;
++}
++
++void retro_set_controller_port_device(unsigned port, unsigned device)
++{
++   (void)port;
++   (void)device;
++}
++
++void retro_get_system_info(struct retro_system_info *info)
++{
++   memset(info, 0, sizeof(*info));
++   info->library_name     = "Frodo";
++   info->library_version  = "V4_2";
++   info->valid_extensions = "d64|t64|x64|p00|lnx|lyx|zip";
++   info->need_fullpath    = true;
++   info->block_extract = false;
++
++}
++
++void retro_get_system_av_info(struct retro_system_av_info *info)
++{
++  struct retro_game_geometry geom = {
++				     (unsigned int) retrow,
++				     (unsigned int) retroh,
++				     1024, 1024,4.0 / 3.0 };
++   struct retro_system_timing timing = { 50.0, 44100.0 };
++
++   info->geometry = geom;
++   info->timing   = timing;
++}
++
++void retro_set_audio_sample(retro_audio_sample_t cb)
++{
++   audio_cb = cb;
++}
++
++void retro_set_audio_sample_batch(retro_audio_sample_batch_t cb)
++{
++   audio_batch_cb = cb;
++}
++
++void retro_set_video_refresh(retro_video_refresh_t cb)
++{
++   video_cb = cb;
++}
++
++#ifdef NO_LIBCO
++/* TODO/FIXME - nolibco Gui endless loop -> no retro_run() call */
++void retro_run_gui(void)
++{
++   bool updated = false;
++
++   if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE, &updated) && updated)
++      update_variables();
++
++   video_cb(Retro_Screen,retrow,retroh,retrow<<PIXEL_BYTES);
++}
++#endif
++
++static bool magicboxRestored=false;
++static void (*pulse_handler)(int);
++
++void libretro_pulse_handler(void (*handler)(int))
++{
++   pulse_handler = handler;
++}
++
++void retro_run(void)
++{
++   static int pulse_counter = 0;
++   static unsigned bootFrames=0,commandAt=0;
++   static const char bootCommand[]="LOAD\"*\",8,1\rRUN\r";
++   ++bootFrames;
++   if(!magicboxRestored && bootFrames>100 && TheC64 && TheC64->RAM[0xc6]==0 && commandAt<sizeof(bootCommand)-1) {
++      unsigned n=0;
++      while(n<10 && commandAt<sizeof(bootCommand)-1)TheC64->RAM[0x277+n++]=bootCommand[commandAt++];
++      TheC64->RAM[0xc6]=n;
++   }
++   int x;
++
++   bool updated = false;
++
++   if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE,
++            &updated) && updated)
++      update_variables();
++
++   if (pulse_counter > 20 && pulse_handler)
++      pulse_handler(0);
++
++   if(pauseg==0)
++   {
++
++      if(SND==1)
++         for(x=0;x<882;x++)
++            audio_cb(SNDBUF[x],SNDBUF[x]);
++#ifdef NO_LIBCO
++      const unsigned frame=magicboxFrameCounter;
++      for(x=0;x<313 && magicboxFrameCounter==frame;++x)TheC64->thread_func();
++      if(magicboxFrameCounter==frame)abort();
++#endif
++   }   
++
++   video_cb(Retro_Screen,retrow,retroh,retrow<<PIXEL_BYTES);
++
++#ifndef NO_LIBCO   
++   co_switch(emuThread);
++#endif
++
++}
++
++bool retro_load_game(const struct retro_game_info *info)
++{
++   const char *full_path = NULL;
++
++#ifndef NO_LIBCO
++   if (!mainThread || !emuThread)
++   {
++      log_cb(RETRO_LOG_ERROR, "libco init failed\n", __LINE__);
++      return false;
++   }
++#endif
++
++   if (info)
++      full_path = info->path;
++
++   if (full_path)
++     strcpy(RPATH,full_path);
++   else
++     memset(RPATH, 0, sizeof(RPATH));
++
++   update_variables();
++
++#ifdef RENDER16B
++	memset(Retro_Screen,0,1024*1024*2);
++#else
++	memset(Retro_Screen,0,1024*1024*2*2);
++#endif
++	memset(SNDBUF,0,1024*2*2);
++
++#ifndef NO_LIBCO
++	co_switch(emuThread);
++#else
++	Emu_init();
++#endif
++   return true;
++}
++
++void retro_unload_game(void)
++{
++   pauseg=0;
++}
++
++unsigned retro_get_region(void)
++{
++   return RETRO_REGION_PAL;
++}
++
++bool retro_load_game_special(
++      unsigned type, const struct retro_game_info *info, size_t num)
++{
++   (void)type;
++   (void)info;
++   (void)num;
++   return false;
++}
++
++static const size_t SnapshotBytes=1024*1024;
++size_t retro_serialize_size(void) { return SnapshotBytes; }
++bool retro_serialize(void *data,size_t size) {
++    if(!TheC64 || size<SnapshotBytes)return false;
++    char path[]="/tmp/magicbox-frodo-state-XXXXXX";int fd=mkstemp(path);if(fd<0)return false;close(fd);
++    TheC64->SaveSnapshot(path);
++    FILE *f=fopen(path,"rb");bool ok=false;
++    if(f) { fseek(f,0,SEEK_END);long n=ftell(f);rewind(f);
++        if(n>16 && size_t(n)<=size-4) { memset(data,0,size);uint32_t length=n;memcpy(data,&length,4);ok=fread((char*)data+4,1,n,f)==size_t(n); }
++        fclose(f);
++    }
++    unlink(path);return ok;
++}
++bool retro_unserialize(const void *data,size_t size) {
++    if(!TheC64 || size!=SnapshotBytes)return false;
++    uint32_t n=0;memcpy(&n,data,4);if(n<16 || n>size-4)return false;
++    char path[]="/tmp/magicbox-frodo-state-XXXXXX";int fd=mkstemp(path);if(fd<0)return false;
++    size_t at=0;bool ok=true;
++    while(at<n){ssize_t written=::write(fd,(const char*)data+4+at,n-at);if(written<0&&errno==EINTR)continue;if(written<=0){ok=false;break;}at+=written;}
++    if(close(fd))ok=false;
++    if(ok)ok=TheC64->LoadSnapshot(path);
++    unlink(path);if(ok)magicboxRestored=true;return ok;
++}
++
++void *retro_get_memory_data(unsigned id)
++{
++   return NULL;
++}
++
++size_t retro_get_memory_size(unsigned id)
++{
++   return 0;
++}
++
++void retro_cheat_reset(void) { }
++
++void retro_cheat_set(unsigned index, bool enabled, const char *code)
++{
++   (void)index;
++   (void)enabled;
++   (void)code;
++}
++

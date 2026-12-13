@@ -1,0 +1,721 @@
+diff --git a/src/burn/drv/capcom/cps1-draw-pipeline.cpp b/src/burn/drv/capcom/cps1-draw-pipeline.cpp
+new file mode 100644
+index 0000000..7c193a8
+--- /dev/null
++++ b/src/burn/drv/capcom/cps1-draw-pipeline.cpp
+@@ -0,0 +1,129 @@
++/* SPDX-License-Identifier: GPL-2.0-or-later */
++#include "cps.h"
++#include "cps1-draw-pipeline.h"
++#include <condition_variable>
++#include <cstring>
++#include <exception>
++#include <memory>
++#include <mutex>
++#include <thread>
++
++extern "C" void magicboxGamePinPainter();
++
++namespace MBCps {
++thread_local Frame *view = nullptr;
++
++namespace {
++void copyGraphics(Frame &frame)
++{
++    const auto *reg = reinterpret_cast<const UINT16 *>(frame.registers);
++    constexpr unsigned absent = 0x1000000;
++    for (unsigned layer = 0; layer < 3; ++layer) {
++        unsigned address = BURN_ENDIAN_SWAP_INT16(reg[layer + 1]);
++        if (Cps1OverrideLayers && nCps1LayerOffs[layer] != -1)
++            address = BURN_ENDIAN_SWAP_INT16(nCps1LayerOffs[layer]);
++        address = (address << 8) & 0xffc000;
++        const auto *source = CpsFindGfxRam(address, sizeof(frame.tilemaps[layer]));
++        frame.tilemapAddress[layer] = source ? address : absent;
++        if (source)
++            std::memcpy(frame.tilemaps[layer], source, sizeof(frame.tilemaps[layer]));
++    }
++    frame.rowAddress = absent;
++    const bool lineScroll = (BURN_ENDIAN_SWAP_INT16(reg[0x22 / 2]) & 1) && !CpsDisableRowScroll;
++    if (lineScroll) {
++        const unsigned address = (unsigned(BURN_ENDIAN_SWAP_INT16(reg[4])) << 8) & 0xfff800;
++        const auto *source = CpsFindGfxRam(address, sizeof(frame.rowScroll));
++        if (source) {
++            frame.rowAddress = address;
++            std::memcpy(frame.rowScroll, source, sizeof(frame.rowScroll));
++        }
++    }
++}
++
++class Pipeline {
++    Frame frame;
++    const Acquire acquire;
++    const Present output;
++    unsigned sequence = 0;
++    bool ready = false;
++    bool closing = false;
++    std::exception_ptr error;
++    std::mutex mutex;
++    std::condition_variable changed;
++    std::thread worker;
++
++    void draw() {
++        try {
++            magicboxGamePinPainter();
++            std::unique_lock<std::mutex> lock(mutex);
++            for (;;) {
++                changed.wait(lock,[&] { return ready || closing; });
++                if (!ready)
++                    return;
++                lock.unlock();
++                frame.pixels = acquire(frame.sequence);
++                paint(frame);
++                output(frame.pixels, frame.sequence);
++                lock.lock();
++                ready = false;
++                changed.notify_all();
++            }
++        } catch (...) {
++            std::lock_guard<std::mutex> lock(mutex);
++            error = std::current_exception();
++            changed.notify_all();
++        }
++    }
++
++public:
++    Pipeline(Acquire target, Present callback) : acquire(target), output(callback), worker([this] { draw(); }) {}
++    ~Pipeline() {
++        {
++            std::lock_guard<std::mutex> lock(mutex);
++            closing = true;
++        }
++        changed.notify_all();
++        worker.join();
++    }
++
++    void submit() {
++        wait();
++        // Snapshot at the original CpsDraw call while the emulation thread owns VRAM.
++        if (bCpsUpdatePalEveryFrame)
++            GetPalette(0, 6);
++        if (CpsRecalcPal || bCpsUpdatePalEveryFrame)
++            CpsPalUpdate(CpsSavePal);
++        CpsRecalcPal = 0;
++        std::memcpy(frame.registers, CpsSaveReg[0], sizeof(frame.registers));
++        copyGraphics(frame);
++        std::memcpy(frame.palette, CpsPal, sizeof(frame.palette));
++        copyObjects(frame);
++        frame.layers = nBurnLayer;
++        frame.sequence = ++sequence;
++        {
++            std::lock_guard<std::mutex> lock(mutex);
++            ready = true;
++        }
++        changed.notify_all();
++    }
++
++    void wait() {
++        std::unique_lock<std::mutex> lock(mutex);
++        changed.wait(lock,[&] { return !ready || error; });
++        if (error)
++            std::rethrow_exception(error);
++    }
++
++    unsigned published() const { return sequence; }
++};
++
++std::unique_ptr<Pipeline> pipeline;
++}
++
++void start(Acquire acquire, Present output) { pipeline.reset(new Pipeline(acquire, output)); }
++void submit() { pipeline->submit(); }
++void wait() { if (pipeline) pipeline->wait(); }
++void stop() noexcept { pipeline.reset(); }
++bool active() { return bool(pipeline); }
++unsigned published() { return pipeline ? pipeline->published() : 0; }
++}
+diff --git a/src/burn/drv/capcom/cps1-draw-pipeline.h b/src/burn/drv/capcom/cps1-draw-pipeline.h
+new file mode 100644
+index 0000000..1a25526
+--- /dev/null
++++ b/src/burn/drv/capcom/cps1-draw-pipeline.h
+@@ -0,0 +1,31 @@
++#pragma once
++#include <cstdint>
++
++namespace MBCps {
++constexpr unsigned width = 384, height = 224;
++
++struct Frame {
++    alignas(16) uint8_t registers[0x100];
++    alignas(16) uint8_t tilemaps[3][0x4000];
++    alignas(16) uint8_t rowScroll[0x800];
++    unsigned tilemapAddress[3];
++    unsigned rowAddress;
++    uint32_t palette[0xc00];
++    uint16_t objects[0x400];
++    uint16_t *pixels;
++    int layers, spriteCount, spriteX, spriteY;
++    unsigned sequence;
++};
++
++using Acquire = uint16_t *(*)(unsigned);
++using Present = void (*)(const uint16_t *, unsigned);
++extern thread_local Frame *view;
++void paint(Frame &frame);
++void copyObjects(Frame &frame);
++void start(Acquire acquire, Present output);
++void submit();
++void wait();
++void stop() noexcept;
++bool active();
++unsigned published();
++}
+diff --git a/src/burn/drv/capcom/cps1-draw-view.h b/src/burn/drv/capcom/cps1-draw-view.h
+new file mode 100644
+index 0000000..151c407
+--- /dev/null
++++ b/src/burn/drv/capcom/cps1-draw-view.h
+@@ -0,0 +1,27 @@
++#pragma once
++#include "cps1-draw-pipeline.h"
++
++namespace MBCps {
++static inline uint8_t *registers(unsigned index) {
++    return view ? view->registers : CpsSaveReg[index];
++}
++static inline uint8_t *graphics(int address, int length) {
++    if (!view)
++        return CpsFindGfxRam(address, length);
++    address &= 0xffffff;
++    if (length == 0x4000) {
++        for (unsigned layer = 0; layer < 3; ++layer)
++            if (view->tilemapAddress[layer] == static_cast<unsigned>(address))
++                return view->tilemaps[layer];
++    } else if (length == 0x800 && view->rowAddress == static_cast<unsigned>(address)) {
++        return view->rowScroll;
++    }
++    return nullptr;
++}
++static inline uint32_t *palette() { return view ? view->palette : CpsPal; }
++static inline void selectPalette(int index) { CpstPal = palette() + ((index << 4) & 0x7f0); }
++static inline uint8_t *pixels() { return view ? reinterpret_cast<uint8_t *>(view->pixels) : pBurnDraw; }
++static inline int pitch() { return view ? width * 2 : nBurnPitch; }
++static inline int bytesPerPixel() { return view ? 2 : nBurnBpp; }
++static inline int layers() { return view ? view->layers : nBurnLayer; }
++}
+diff --git a/src/burn/drv/capcom/cps_draw.cpp b/src/burn/drv/capcom/cps_draw.cpp
+index dd917bb..213417a 100644
+--- a/src/burn/drv/capcom/cps_draw.cpp
++++ b/src/burn/drv/capcom/cps_draw.cpp
+@@ -1,5 +1,6 @@
+ #include <stdio.h>
+ #include "cps.h"
++#include "cps1-draw-view.h"
+ #include "magicbox_cps1_priority.h"
+ #include "magicbox_cps_indexed.h"
+ /* CPS - Draw */
+@@ -58,13 +59,13 @@ static INT32 DrawScroll1(INT32 i)
+ 	INT32 nOff, nScrX, nScrY;
+ 	UINT8 *Find;
+ 
+-	nOff = BURN_ENDIAN_SWAP_INT16(*((UINT16 *)(CpsSaveReg[i] + 0x02)));
++	nOff = BURN_ENDIAN_SWAP_INT16(*((UINT16 *)(MBCps::registers(i) + 0x02)));
+ 	if (Cps1OverrideLayers && nCps1LayerOffs[0] != -1)
+ 		nOff = BURN_ENDIAN_SWAP_INT16(nCps1LayerOffs[0]);
+ 
+ 	/* Get scroll coordinates */
+-	nScrX = BURN_ENDIAN_SWAP_INT16(*((UINT16 *)(CpsSaveReg[i] + 0x0c))); /* Scroll 1 X */
+-	nScrY = BURN_ENDIAN_SWAP_INT16(*((UINT16 *)(CpsSaveReg[i] + 0x0e))); /* Scroll 1 Y */
++	nScrX = BURN_ENDIAN_SWAP_INT16(*((UINT16 *)(MBCps::registers(i) + 0x0c))); /* Scroll 1 X */
++	nScrY = BURN_ENDIAN_SWAP_INT16(*((UINT16 *)(MBCps::registers(i) + 0x0e))); /* Scroll 1 Y */
+ 
+ 	nScrX += 0x40;
+ 
+@@ -73,7 +74,7 @@ static INT32 DrawScroll1(INT32 i)
+ 	nScrY += CpsLayer1YOffs;
+ 	nOff <<= 8;
+ 	nOff &= 0xffc000;
+-	Find = CpsFindGfxRam(nOff, 0x4000);
++	Find = MBCps::graphics(nOff, 0x4000);
+ 	if (!Find)
+ 		return 1;
+ 	CpsScr1DrawDoX(Find, nScrX, nScrY);
+@@ -85,16 +86,16 @@ static INT32 DrawScroll2Init(INT32 i)
+ 	/* Draw Scroll 2 */
+ 	INT32 nScr2Off; INT32 n;
+ 
+-	nScr2Off = BURN_ENDIAN_SWAP_INT16(*((UINT16 *)(CpsSaveReg[i] + 0x04)));
++	nScr2Off = BURN_ENDIAN_SWAP_INT16(*((UINT16 *)(MBCps::registers(i) + 0x04)));
+ 	if (Cps1OverrideLayers && nCps1LayerOffs[1] != -1)
+ 		nScr2Off = BURN_ENDIAN_SWAP_INT16(nCps1LayerOffs[1]);
+ 
+ 	/* Get scroll coordinates */
+-	nCpsrScrX= BURN_ENDIAN_SWAP_INT16(*((UINT16 *)(CpsSaveReg[i] + 0x10))); /* Scroll 2 X */
+-	nCpsrScrY= BURN_ENDIAN_SWAP_INT16(*((UINT16 *)(CpsSaveReg[i] + 0x12))); /* Scroll 2 Ytess */
++	nCpsrScrX= BURN_ENDIAN_SWAP_INT16(*((UINT16 *)(MBCps::registers(i) + 0x10))); /* Scroll 2 X */
++	nCpsrScrY= BURN_ENDIAN_SWAP_INT16(*((UINT16 *)(MBCps::registers(i) + 0x12))); /* Scroll 2 Ytess */
+ 
+ 	/* Get row scroll information */
+-	n = BURN_ENDIAN_SWAP_INT16(*((UINT16 *)(CpsSaveReg[i] + 0x22)));
++	n = BURN_ENDIAN_SWAP_INT16(*((UINT16 *)(MBCps::registers(i) + 0x22)));
+ 
+ 	nScr2Off <<= 8;
+ 
+@@ -108,7 +109,7 @@ static INT32 DrawScroll2Init(INT32 i)
+ 	nCpsrScrY &= 0x03FF;
+ 
+ 	nScr2Off &= 0xFFC000;
+-	CpsrBase = CpsFindGfxRam(nScr2Off, 0x4000);
++	CpsrBase = MBCps::graphics(nScr2Off, 0x4000);
+ 	if (!CpsrBase)
+ 		return 1;
+ 
+@@ -117,13 +118,13 @@ static INT32 DrawScroll2Init(INT32 i)
+ 	if ((n & 1) && !CpsDisableRowScroll)
+    {
+       /* Find row scroll table: */
+-      INT32 nTab = BURN_ENDIAN_SWAP_INT16(*((UINT16 *)(CpsSaveReg[i] + 0x08)));
+-      INT32 nStart = BURN_ENDIAN_SWAP_INT16(*((UINT16 *)(CpsSaveReg[i] + 0x20)));
++      INT32 nTab = BURN_ENDIAN_SWAP_INT16(*((UINT16 *)(MBCps::registers(i) + 0x08)));
++      INT32 nStart = BURN_ENDIAN_SWAP_INT16(*((UINT16 *)(MBCps::registers(i) + 0x20)));
+ 
+       nTab <<= 8;
+       nTab &= 0xFFF800; /* Vampire - Row scroll effect in VS screen background */
+ 
+-      CpsrRows = (UINT16 *)CpsFindGfxRam(nTab, 0x0800);
++      CpsrRows = (UINT16 *)MBCps::graphics(nTab, 0x0800);
+ 
+       /* Find start offset */
+       nCpsrRowStart = nStart + 16;
+@@ -155,14 +156,14 @@ static INT32 DrawScroll3(INT32 i)
+ 	/* Draw Scroll 3 */
+ 	INT32 nScrX, nScrY;
+ 	UINT8 *Find;
+-	INT32 nOff = BURN_ENDIAN_SWAP_INT16(*((UINT16 *)(CpsSaveReg[i] + 0x06)));
++	INT32 nOff = BURN_ENDIAN_SWAP_INT16(*((UINT16 *)(MBCps::registers(i) + 0x06)));
+ 
+ 	if (Cps1OverrideLayers && nCps1LayerOffs[2] != -1)
+ 		nOff = BURN_ENDIAN_SWAP_INT16(nCps1LayerOffs[2]);
+ 
+ 	/* Get scroll coordinates */
+-	nScrX = BURN_ENDIAN_SWAP_INT16(*((UINT16 *)(CpsSaveReg[i] + 0x14))); /* Scroll 3 X */
+-	nScrY = BURN_ENDIAN_SWAP_INT16(*((UINT16 *)(CpsSaveReg[i] + 0x16))); /* Scroll 3 Y */
++	nScrX = BURN_ENDIAN_SWAP_INT16(*((UINT16 *)(MBCps::registers(i) + 0x14))); /* Scroll 3 X */
++	nScrY = BURN_ENDIAN_SWAP_INT16(*((UINT16 *)(MBCps::registers(i) + 0x16))); /* Scroll 3 Y */
+ 
+ 	nScrX += 0x40;
+ 
+@@ -172,7 +173,7 @@ static INT32 DrawScroll3(INT32 i)
+ 
+ 	nOff <<= 8;
+ 	nOff &= 0xffc000;
+-	Find=CpsFindGfxRam(nOff, 0x4000);
++	Find=MBCps::graphics(nOff, 0x4000);
+ 	if (!Find)
+ 		return 1;
+ 	CpsScr3DrawDoX(Find, nScrX, nScrY);
+@@ -190,14 +191,14 @@ static INT32 DrawStar(INT32 nLayer)
+ 
+       if (nStarColour != 0x0F)
+       {
+-         nStarXPos = (((nStar >> 8) << 5) - *((INT16*)(CpsSaveReg[0] + 0x18 + (nLayer << 2))) + (nStarColour & 0x1F) - 64) & 0x01FF;
+-         nStarYPos = ((nStar & 0xFF) - *((INT16*)(CpsSaveReg[0] + 0x1A + (nLayer << 2))) - 16) & 0xFF;
++         nStarXPos = (((nStar >> 8) << 5) - *((INT16*)(MBCps::registers(0) + 0x18 + (nLayer << 2))) + (nStarColour & 0x1F) - 64) & 0x01FF;
++         nStarYPos = ((nStar & 0xFF) - *((INT16*)(MBCps::registers(0) + 0x1A + (nLayer << 2))) - 16) & 0xFF;
+ 
+          if (nStarXPos < 384 && nStarYPos < 224)
+          {
+             nStarColour = ((nStarColour & 0xE0) >> 1) + ((GetCurrentFrame() >> 4) & 0x0F);
+-            if(nBurnBpp==1)pBurnDraw[nBurnPitch*nStarYPos+nStarXPos]=MB8Color(CpsPal[0x0800+(nLayer<<9)+nStarColour]);
+-            else PutPix(pBurnDraw + (nBurnPitch * nStarYPos) + (nBurnBpp * nStarXPos), CpsPal[0x0800 + (nLayer << 9) + nStarColour]);
++            if(MBCps::bytesPerPixel()==1)MBCps::pixels()[MBCps::pitch()*nStarYPos+nStarXPos]=MB8Color(MBCps::palette()[0x0800+(nLayer<<9)+nStarColour]);
++            else PutPix(MBCps::pixels() + (MBCps::pitch() * nStarYPos) + (MBCps::bytesPerPixel() * nStarXPos), MBCps::palette()[0x0800 + (nLayer << 9) + nStarColour]);
+          }
+       }
+    }
+@@ -210,7 +211,7 @@ static void Cps1Layers(void)
+    INT32 Draw[4]={-1,-1,-1,-1};
+    INT32 i=0;
+    INT32 nDrawMask=1; /* Sprites always on */
+-   INT32 LayerCont = BURN_ENDIAN_SWAP_INT16(*((UINT16 *)(CpsSaveReg[0] + nCpsLcReg)));
++   INT32 LayerCont = BURN_ENDIAN_SWAP_INT16(*((UINT16 *)(MBCps::registers(0) + nCpsLcReg)));
+    /* Get correct bits from Layer Controller */
+    if (LayerCont & CpsLayEn[1])
+       nDrawMask|=2;
+@@ -218,7 +219,7 @@ static void Cps1Layers(void)
+       nDrawMask|=4;
+    if (LayerCont & CpsLayEn[3])
+       nDrawMask|=8;
+-   nDrawMask&=nBurnLayer;   /* User choice of layers to display */
++   nDrawMask&=MBCps::layers();   /* User choice of layers to display */
+ 
+    /* Layer control: */
+    Draw[0]=(LayerCont>>12)&3; /* top layer */
+@@ -239,7 +240,7 @@ static void Cps1Layers(void)
+          nDrawMask |= 4;
+       if (Draw[3] != -1)
+          nDrawMask |= 8;
+-      nDrawMask &= nBurnLayer;
++      nDrawMask &= MBCps::layers();
+    }
+ 
+    /* Check for repeated layers and if there are any, the lower layer is omitted */
+@@ -260,7 +261,7 @@ static void Cps1Layers(void)
+    UINT16 visiblePriorityPens = 0;
+    if (!Cps1DisableBgHi) {
+       for (INT32 offset : MaskAddr)
+-         visiblePriorityPens |= BURN_ENDIAN_SWAP_INT16(*((UINT16 *)(CpsSaveReg[0] + offset)));
++         visiblePriorityPens |= BURN_ENDIAN_SWAP_INT16(*((UINT16 *)(MBCps::registers(0) + offset)));
+    }
+ 
+    /* draw layers, bottom -> top */
+@@ -323,10 +324,10 @@ static void Cps1Layers(void)
+ 
+ void CpsClearScreen(void)
+ {
+-   if(nBurnBpp==1){memset(pBurnDraw,MB8Color(CpsPal[0xbff^15]),384*224);return;}
++   if(MBCps::bytesPerPixel()==1){memset(MBCps::pixels(),MB8Color(MBCps::palette()[0xbff^15]),384*224);return;}
+    INT32 i;
+-   UINT32* pClear = (UINT32*)pBurnDraw;
+-   UINT32 nColour = CpsPal[0xbff ^ 15] | CpsPal[0xbff ^ 15] << 16;
++   UINT32* pClear = (UINT32*)MBCps::pixels();
++   UINT32 nColour = MBCps::palette()[0xbff ^ 15] | MBCps::palette()[0xbff ^ 15] << 16;
+    for (i = 0; i < 384 * 224 / 16; i++)
+    {
+       *pClear++ = nColour;
+@@ -340,6 +341,15 @@ void CpsClearScreen(void)
+    }
+ }
+ 
++void MBCps::paint(Frame &frame)
++{
++    view = &frame;
++    CtvReady();
++    CpsClearScreen();
++    CpsLayersDoX();
++    view = nullptr;
++}
++
+ static void DoDraw(INT32 Recalc)
+ {
+ 	CtvReady(); /* Point to correct tile drawing functions */
+diff --git a/src/burn/drv/capcom/cps_obj.cpp b/src/burn/drv/capcom/cps_obj.cpp
+index ae1821f..2fe6c31 100644
+--- a/src/burn/drv/capcom/cps_obj.cpp
++++ b/src/burn/drv/capcom/cps_obj.cpp
+@@ -1,4 +1,5 @@
+ #include "cps.h"
++#include "cps1-draw-view.h"
+ #include "magicbox_cps1_priority.h"
+ 
+ UINT64 Cps1SpriteCells[28];
+@@ -180,6 +181,16 @@ void CpsObjDrawInit(void)
+ 	return;
+ }
+ 
++void MBCps::copyObjects(Frame &frame)
++{
++    const auto &active = of[nGetNext];
++    frame.spriteCount = active.nCount;
++    frame.spriteX = active.nShiftX;
++    frame.spriteY = active.nShiftY;
++    if (active.nCount)
++        memcpy(frame.objects, active.Obj, active.nCount * 8);
++}
++
+ INT32 Cps1ObjDraw(INT32 nLevelFrom,INT32 nLevelTo)
+ {
+ 	INT32 i;
+@@ -191,7 +202,16 @@ INT32 Cps1ObjDraw(INT32 nLevelFrom,INT32 nLevelTo)
+ 		return Cps1ObjDrawCallbackFunction(nLevelFrom, nLevelTo);
+ 
+ 	/* Draw the earliest frame we have in history */
+-	pof=of+nGetNext;
++    ObjFrame captured{};
++    if (MBCps::view) {
++        captured.Obj = reinterpret_cast<UINT8 *>(MBCps::view->objects);
++        captured.nCount = MBCps::view->spriteCount;
++        captured.nShiftX = MBCps::view->spriteX;
++        captured.nShiftY = MBCps::view->spriteY;
++        pof = &captured;
++    } else {
++        pof = of + nGetNext;
++    }
+ 
+ 	/* Point to Obj list */
+ 	ps=(UINT16 *)pof->Obj;
+@@ -233,7 +253,7 @@ INT32 Cps1ObjDraw(INT32 nLevelFrom,INT32 nLevelTo)
+          markSpriteCells(x, y, bx << 4, by << 4);
+ 
+       /* Find the palette for the tiles on this sprite */
+-      CpstPal = CpsPal + ((a & 0x1F) << 4);
++      CpstPal = MBCps::palette() + ((a & 0x1F) << 4);
+ 
+       nFlip=(a>>5)&3;		
+       nCpstType=CTT_16X16;
+diff --git a/src/burn/drv/capcom/cps_run.cpp b/src/burn/drv/capcom/cps_run.cpp
+index ae3ab94..5f7d421 100644
+--- a/src/burn/drv/capcom/cps_run.cpp
++++ b/src/burn/drv/capcom/cps_run.cpp
+@@ -1,5 +1,6 @@
+ // CPS - Run
+ #include "cps.h"
++#include "cps1-draw-pipeline.h"
+ #include "magicbox_soundworker.h"
+ 
+ // Inputs:
+@@ -281,6 +282,7 @@ INT32 Cps1Frame()
+ 	INT32 nDisplayEnd, nNext, i;
+ 
+ 	if (CpsReset) {
++        MBCps::wait();
+ 		DrvReset();
+ 	}
+ 
+@@ -334,10 +336,14 @@ INT32 Cps1Frame()
+ //		}
+ 	}
+ 
+-	const bool mbParallel=!nSkipFrame&&(Cps1Qs==1||!Cps1DisablePSnd);
++	const bool pipelined = MBCps::active();
++   const bool mbParallel=!nSkipFrame&&(Cps1Qs==1||!Cps1DisablePSnd);
+  if(mbParallel)MBWorker().start(Cps1Qs==1?MBFinishQSound:MBFinishPsnd);
+  if (!nSkipFrame) {
+-		CpsDraw();										// Draw frame
++        if (pipelined)
++            MBCps::submit();
++        else
++            CpsDraw();										// Draw frame
+ 	}
+ 
+ 	if (Cps1Qs == 1) {
+diff --git a/src/burn/drv/capcom/cps_scr.cpp b/src/burn/drv/capcom/cps_scr.cpp
+index 2c8ce9d..5727741 100644
+--- a/src/burn/drv/capcom/cps_scr.cpp
++++ b/src/burn/drv/capcom/cps_scr.cpp
+@@ -1,4 +1,5 @@
+ #include "cps.h"
++#include "cps1-draw-view.h"
+ #include "magicbox_cps1_priority.h"
+ 
+ /* CPS Scroll (Background Layers)
+@@ -66,7 +67,7 @@ INT32 Cps1Scr1Draw(UINT8 *Base,INT32 sx,INT32 sy)
+ 
+          a = BURN_ENDIAN_SWAP_INT16(pst[1]);
+ 
+-         CpstSetPal(0x20 | (a&0x1f));
++         MBCps::selectPalette(0x20 | (a&0x1f));
+ 
+          /* Don't need to clip except around the border */
+          if (x<0 || x>=48-1 || y<0 || y>=28-1)
+@@ -78,7 +79,7 @@ INT32 Cps1Scr1Draw(UINT8 *Base,INT32 sx,INT32 sy)
+          nCpstTile=t; nCpstFlip=(a>>5)&3;
+ 
+          if (nBgHi)
+-            CpstPmsk = BURN_ENDIAN_SWAP_INT16(*(UINT16*)(CpsSaveReg[0] + MaskAddr[(a & 0x180) >> 7]));
++            CpstPmsk = BURN_ENDIAN_SWAP_INT16(*(UINT16*)(MBCps::registers(0) + MaskAddr[(a & 0x180) >> 7]));
+ 
+          if(CpstOneDoX[nBgHi]())
+             nKnowBlank=t;
+@@ -125,7 +126,7 @@ INT32 Cps1Scr3Draw(UINT8 *Base,INT32 sx,INT32 sy)
+ 
+          a = BURN_ENDIAN_SWAP_INT16(pst[1]);
+ 
+-         CpstSetPal(0x60 | (a&0x1f));
++         MBCps::selectPalette(0x60 | (a&0x1f));
+          nCpstType=CTT_32X32;
+ 
+          /* Don't need to clip except around the border */
+@@ -136,7 +137,7 @@ INT32 Cps1Scr3Draw(UINT8 *Base,INT32 sx,INT32 sy)
+          nCpstTile=t; nCpstFlip=(a>>5)&3;
+ 
+          if (nBgHi)
+-            CpstPmsk = BURN_ENDIAN_SWAP_INT16(*(UINT16*)(CpsSaveReg[0] + MaskAddr[(a & 0x180) >> 7]));
++            CpstPmsk = BURN_ENDIAN_SWAP_INT16(*(UINT16*)(MBCps::registers(0) + MaskAddr[(a & 0x180) >> 7]));
+ 
+          if(CpstOneDoX[nBgHi]())
+             nKnowBlank=t;
+diff --git a/src/burn/drv/capcom/cpsrd.cpp b/src/burn/drv/capcom/cpsrd.cpp
+index e92a467..010d392 100644
+--- a/src/burn/drv/capcom/cpsrd.cpp
++++ b/src/burn/drv/capcom/cpsrd.cpp
+@@ -1,4 +1,5 @@
+ #include "cps.h"
++#include "cps1-draw-view.h"
+ 
+ /* CPS Scroll2 with Row scroll - Draw */
+ static INT32 nKnowBlank=-1;	/* The tile we know is blank */
+@@ -49,10 +50,10 @@ static void Cps1TileLine(INT32 y,INT32 sx)
+ 
+       a = BURN_ENDIAN_SWAP_INT16(pst[1]);
+ 
+-      CpstSetPal(0x40 | (a&0x1f));
++      MBCps::selectPalette(0x40 | (a&0x1f));
+       nCpstX=sx+(x<<4); nCpstTile=t; nCpstFlip=(a>>5)&3;
+ 
+-      if(nBgHi) CpstPmsk = BURN_ENDIAN_SWAP_INT16(*(UINT16 *)(CpsSaveReg[0] + MaskAddr[(a&0x180)>>7]));
++      if(nBgHi) CpstPmsk = BURN_ENDIAN_SWAP_INT16(*(UINT16 *)(MBCps::registers(0) + MaskAddr[(a&0x180)>>7]));
+       if(CpstOneDoX[nBgHi]()) nKnowBlank=t;
+    }
+ }
+@@ -117,12 +118,12 @@ static void Cps1TileLineRows(INT32 y,struct CpsrLineInfo *pli)
+ 
+       a = BURN_ENDIAN_SWAP_INT16(pst[1]);
+ 
+-      CpstSetPal(0x40 | (a&0x1f));
++      MBCps::selectPalette(0x40 | (a&0x1f));
+ 
+       nCpstX=x<<4; nCpstTile=t; nCpstFlip=(a>>5)&3;
+ 
+       if (nBgHi)
+-         CpstPmsk = BURN_ENDIAN_SWAP_INT16(*(UINT16*)(CpsSaveReg[0] + MaskAddr[(a & 0x180) >> 7]));
++         CpstPmsk = BURN_ENDIAN_SWAP_INT16(*(UINT16*)(MBCps::registers(0) + MaskAddr[(a & 0x180) >> 7]));
+ 
+       if(CpstOneDoX[nBgHi]())
+          nKnowBlank=t;
+diff --git a/src/burn/drv/capcom/cpst.cpp b/src/burn/drv/capcom/cpst.cpp
+index c34b9d4..13f3e7b 100644
+--- a/src/burn/drv/capcom/cpst.cpp
++++ b/src/burn/drv/capcom/cpst.cpp
+@@ -1,4 +1,5 @@
+ #include "cps.h"
++#include "cps1-draw-view.h"
+ /* CPS Tile Variants
+  * horizontal/vertical clip rolls */
+ UINT32 nCtvRollX=0,nCtvRollY=0;
+@@ -14,7 +15,11 @@ UINT8 *pCtvLine=NULL; /* Pointer to output bitmap */
+ #include "magicbox_cps_indexed.h"
+ #include "magicbox_span8.h"
+ #include "cps1-indexed-word-pairs.h"
++#define nBurnPitch (MBCps::pitch())
++#define nBurnBpp (MBCps::bytesPerPixel())
+ #include "ctv.h"
++#undef nBurnPitch
++#undef nBurnBpp
+ 
+ /* CPS Tiles */
+ UINT32 *CpstPal=NULL;
+@@ -67,7 +72,7 @@ static INT32 CpstOne(void)
+    pCtvTile=CpsGfx+nCpstTile;
+ 
+    /* Find pLine (pointer to first pixel) */
+-   pCtvLine=pBurnDraw + nCpstY*nBurnPitch + nCpstX*nBurnBpp;
++   pCtvLine=MBCps::pixels() + nCpstY*MBCps::pitch() + nCpstX*MBCps::bytesPerPixel();
+ 
+    if (nSize==32) nCtvTileAdd=16; else nCtvTileAdd=8;
+ 
+@@ -81,7 +86,7 @@ static INT32 CpstOne(void)
+ 
+    nFun =nCpstType&0x1e;
+    nFun|=nCpstFlip&1;
+-   return nBurnBpp==1?CtvDo1[nFun]():CtvDo2[nFun]();
++   return MBCps::bytesPerPixel()==1?CtvDo1[nFun]():CtvDo2[nFun]();
+ }
+ 
+ static INT32 CpstOneBgHi(void)
+@@ -112,7 +117,7 @@ static INT32 CpstOneBgHi(void)
+    pCtvTile=CpsGfx+nCpstTile;
+ 
+    /* Find pLine (pointer to first pixel) */
+-   pCtvLine=pBurnDraw + nCpstY*nBurnPitch + nCpstX*nBurnBpp;
++   pCtvLine=MBCps::pixels() + nCpstY*MBCps::pitch() + nCpstX*MBCps::bytesPerPixel();
+ 
+    if (nSize==32) nCtvTileAdd=16; else nCtvTileAdd=8;
+ 
+@@ -126,7 +131,7 @@ static INT32 CpstOneBgHi(void)
+ 
+    nFun =nCpstType&0x1e;
+    nFun|=nCpstFlip&1;
+-   return nBurnBpp==1?CtvDo1b[nFun]():CtvDo2b[nFun]();
++   return MBCps::bytesPerPixel()==1?CtvDo1b[nFun]():CtvDo2b[nFun]();
+ }
+ 
+ static INT32 Cps2tOne(void)
+@@ -157,7 +162,7 @@ static INT32 Cps2tOne(void)
+    pCtvTile=CpsGfx+nCpstTile;
+ 
+    /* Find pLine (pointer to first pixel) */
+-   pCtvLine=pBurnDraw + nCpstY*nBurnPitch + nCpstX*nBurnBpp;
++   pCtvLine=MBCps::pixels() + nCpstY*MBCps::pitch() + nCpstX*MBCps::bytesPerPixel();
+ 
+    if (nSize==32) nCtvTileAdd=16; else nCtvTileAdd=8;
+ 
+@@ -183,7 +188,7 @@ static INT32 Cps2tOne(void)
+ 
+    nFun =nCpstType&0x1e;
+    nFun|=nCpstFlip&1;
+-   return nBurnBpp==1?CtvDo1[nFun]():CtvDo2[nFun]();
++   return MBCps::bytesPerPixel()==1?CtvDo1[nFun]():CtvDo2[nFun]();
+ }
+ 
+ static INT32 CpstOneObjZ(void)
+@@ -217,7 +222,7 @@ static INT32 CpstOneObjZ(void)
+   pCtvTile=CpsGfx+nCpstTile;
+ 
+   // Find pLine (pointer to first pixel)
+-  pCtvLine=pBurnDraw + nCpstY*nBurnPitch + nCpstX*nBurnBpp;
++  pCtvLine=MBCps::pixels() + nCpstY*MBCps::pitch() + nCpstX*MBCps::bytesPerPixel();
+   pZVal=ZBuf + nCpstY*384 + nCpstX;
+ 
+   if (nSize==32)
+@@ -247,5 +252,5 @@ static INT32 CpstOneObjZ(void)
+ 
+   nFun =nCpstType&0x1e;
+   nFun|=nCpstFlip&1;
+-  return nBurnBpp==1?CtvDo1m[nFun]():CtvDo2m[nFun]();
++  return MBCps::bytesPerPixel()==1?CtvDo1m[nFun]():CtvDo2m[nFun]();
+ }
+diff --git a/src/burner/libretro/libretro.cpp b/src/burner/libretro/libretro.cpp
+index 5fff90a..a0a98e0 100644
+--- a/src/burner/libretro/libretro.cpp
++++ b/src/burner/libretro/libretro.cpp
+@@ -1,3 +1,4 @@
++#include "../../burn/drv/capcom/cps1-draw-pipeline.h"
+ #include "libretro.h"
+ #include "libretro_core_options.h"
+ #include "burner.h"
+@@ -1693,6 +1694,7 @@ void retro_deinit(void)
+ 
+ void retro_reset(void)
+ {
++   MBCps::wait();
+    struct GameInp* pgi = GameInp;
+ 
+    for (unsigned i = 0; i < nGameInpCount; i++, pgi++)
+@@ -1931,10 +1933,11 @@ void retro_run(void)
+ 
+    MB8Ready = 0;
+    // A direct RGB frame bypasses the indexed trial and its overflow redraw.
+-   MB8Enabled = pBurnDraw == reinterpret_cast<uint8_t *>(g_fba_frame) && mbIndexedVideo && (!display_rotated || hw_rotate_enabled);
++   MB8Enabled = !MBCps::active() && pBurnDraw == reinterpret_cast<uint8_t *>(g_fba_frame) && mbIndexedVideo && (!display_rotated || hw_rotate_enabled);
+    nCurrentFrame++;
+    BurnDrvFrame();
+ 
++   if (!MBCps::active()) {
+    if (!display_rotated || hw_rotate_enabled)
+    {
+       if (!nSkipFrame) {
+@@ -1963,6 +1966,7 @@ void retro_run(void)
+       else
+          video_cb(NULL, rotate_buf_width, width, rotate_buf_width * sizeof(uint16_t));
+    }
++   }
+ 
+    if (low_pass_enabled)
+       low_pass_filter_stereo(g_audio_buf, nBurnSoundLen);
+@@ -2011,6 +2015,7 @@ size_t retro_serialize_size()
+ 
+ bool retro_serialize(void *data, size_t size)
+ {
++   MBCps::wait();
+    if (size != state_size)
+       return false;
+ 
+@@ -2023,6 +2028,7 @@ bool retro_serialize(void *data, size_t size)
+ 
+ bool retro_unserialize(const void *data, size_t size)
+ {
++   MBCps::wait();
+    if (size != state_size)
+       return false;
+    BurnAcb = burn_read_state_cb;

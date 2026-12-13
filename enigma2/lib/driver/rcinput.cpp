@@ -12,6 +12,7 @@
 #include <lib/base/init.h>
 #include <lib/base/init_num.h>
 #include <lib/driver/input_fake.h>
+#include <lib/magicbox/gamepaddetect.h>
 
 void eRCDeviceInputDev::handleCode(long rccode)
 {
@@ -188,6 +189,12 @@ public:
 
 	void add(const char* filename)
 	{
+		// Gamepads have a separate native mapping path. Do not grab or route
+		// their BTN_* codes as receiver remote-control commands.
+		const int probe=::open(filename,O_RDONLY|O_NONBLOCK|O_CLOEXEC);
+		const bool gamepad=probe>=0 && MagicBoxPad::isGamepad(probe);
+		if(probe>=0)::close(probe);
+		if(gamepad)return;
 		eDebug("[eInputDeviceInit] adding device %s", filename);
 		eRCInputEventDriver *p = new eRCInputEventDriver(filename);
 		for (itemlist::iterator it = items.begin(); it != items.end(); ++it)

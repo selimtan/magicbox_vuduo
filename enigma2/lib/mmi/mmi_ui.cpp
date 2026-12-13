@@ -185,151 +185,69 @@ int eMMI_UI::availableMMI(int slot)
 	return false;
 }
 
+// Hardware messages build native data. Python objects are made only on an
+// explicit legacy getMMIScreen() call, never by the native receiver path.
 int eMMI_UI::mmiScreenClose(int slot, int timeout)
 {
-	if (slot >= m_max_slots)
-		return 0;
-
-	slot_ui_data &data = slotdata[slot];
-
-	data.mmiScreenReady = 0;
-
-	if (data.mmiScreen)
-		Py_DECREF(data.mmiScreen);
-	data.mmiScreen = PyList_New(1);
-
-	ePyObject tuple = PyTuple_New(2);
-	PyTuple_SET_ITEM(tuple, 0, PyUnicode_FromString("CLOSE"));
-	PyTuple_SET_ITEM(tuple, 1, PyLong_FromLong(timeout));
-	PyList_SET_ITEM(data.mmiScreen, 0, tuple);
-	data.mmiScreenReady = 1;
-	stateChanged(slot);
-	return 0;
+	if (slot<0 || slot>=m_max_slots) return 0;
+	auto& data=slotdata[slot];
+	data.nativeScreen=NativeMMIScreen();
+	data.nativeScreen.timeout=timeout;
+	data.mmiScreenReady=1; stateChanged(slot); return 0;
 }
-
-int eMMI_UI::mmiScreenEnq(int slot, int blind, int answerLen, char *text)
+int eMMI_UI::mmiScreenEnq(int slot,int blind,int answerLen,char* text)
 {
-	if (slot >= m_max_slots)
-		return 0;
-
-	slot_ui_data &data = slotdata[slot];
-
-	data.mmiScreenReady = 0;
-
-	if (data.mmiScreen)
-		Py_DECREF(data.mmiScreen);
-	data.mmiScreen = PyList_New(2);
-
-	ePyObject tuple = PyTuple_New(1);
-	PyTuple_SET_ITEM(tuple, 0, PyUnicode_FromString("ENQ"));
-	PyList_SET_ITEM(data.mmiScreen, 0, tuple);
-
-	tuple = PyTuple_New(4);
-	PyTuple_SET_ITEM(tuple, 0, PyUnicode_FromString("PIN"));
-	PyTuple_SET_ITEM(tuple, 1, PyLong_FromLong(answerLen));
-	PyTuple_SET_ITEM(tuple, 2, PyUnicode_FromString(text));
-	PyTuple_SET_ITEM(tuple, 3, PyLong_FromLong(blind));
-
-	PyList_SET_ITEM(data.mmiScreen, 1, tuple);
-
-	data.mmiScreenReady = 1;
-
-	stateChanged(slot);
-
-	return 0;
+	if (slot<0 || slot>=m_max_slots) return 0;
+	auto& data=slotdata[slot]; data.nativeScreen=NativeMMIScreen();
+	data.nativeScreen.kind=NativeMMIScreen::Enquiry;
+	data.nativeScreen.blind=blind; data.nativeScreen.answerLength=answerLen;
+	data.nativeScreen.prompt=text?text:"";
+	data.mmiScreenReady=1; stateChanged(slot); return 0;
 }
-
-int eMMI_UI::mmiScreenBegin(int slot, int listmenu)
+int eMMI_UI::mmiScreenBegin(int slot,int listmenu)
 {
-	if (slot >= m_max_slots)
-		return 0;
-
-	eDebug("[eMMI_UI] mmiScreenBegin");
-
-	slot_ui_data &data = slotdata[slot];
-
-	data.mmiScreenReady = 0;
-
-	if (data.mmiScreen)
-		Py_DECREF(data.mmiScreen);
-
-	data.mmiScreen = PyList_New(1);
-
-	ePyObject tuple = PyTuple_New(1);
-	if (listmenu == 0)				//menu
-	 	PyTuple_SET_ITEM(tuple, 0, PyUnicode_FromString("MENU"));
-	else 	//list
-	 	PyTuple_SET_ITEM(tuple, 0, PyUnicode_FromString("LIST"));
-
-	PyList_SET_ITEM(data.mmiScreen, 0, tuple);
-
-	data.mmiTuplePos = 1;
-
-	return 0;
+	if (slot<0 || slot>=m_max_slots) return 0;
+	auto& data=slotdata[slot]; data.nativeScreen=NativeMMIScreen();
+	data.nativeScreen.kind=listmenu?NativeMMIScreen::List:NativeMMIScreen::Menu;
+	data.mmiScreenReady=0; return 0;
 }
-
-int eMMI_UI::mmiScreenAddText(int slot, int type, char *value)
+int eMMI_UI::mmiScreenAddText(int slot,int type,char* value)
 {
-	if (slot >= m_max_slots)
-		return 0;
-
-	eDebug("[eMMI_UI] mmiScreenAddText(%s)",value ? value : "");
-
-	slot_ui_data &data = slotdata[slot];
-
-	ePyObject tuple = PyTuple_New(3);
-
-	if (type == 0)					//title
-		PyTuple_SET_ITEM(tuple, 0, PyUnicode_FromString("TITLE"));
-	else if (type == 1)				//subtitle
-		PyTuple_SET_ITEM(tuple, 0, PyUnicode_FromString("SUBTITLE"));
-	else if (type == 2)				//bottom
-		PyTuple_SET_ITEM(tuple, 0, PyUnicode_FromString("BOTTOM"));
-	else
-		PyTuple_SET_ITEM(tuple, 0, PyUnicode_FromString("TEXT"));
-
-	eDebug("[eMMI_UI] addText %s with id %d", value, type);
-
-	PyTuple_SET_ITEM(tuple, 1, PyUnicode_FromString(value));
-
-	if (type > 2)
-		PyTuple_SET_ITEM(tuple, 2, PyLong_FromLong(type-2));
-	else
-		PyTuple_SET_ITEM(tuple, 2, PyLong_FromLong(-1));
-
-	PyList_Append(data.mmiScreen, tuple);
-	Py_DECREF(tuple);
-
+	if (slot<0 || slot>=m_max_slots) return 0;
+	auto& texts=slotdata[slot].nativeScreen.texts;
+	if(texts.size()<256) texts.push_back({type,value?std::string(value).substr(0,8192):""});
 	return 0;
 }
-
 int eMMI_UI::mmiScreenFinish(int slot)
 {
-	if (slot < m_max_slots)
-	{
-		eDebug("[eMMI_UI] mmiScreenFinish");
-		slotdata[slot].mmiScreenReady = 1;
-		stateChanged(slot);
-	}
+	if(slot>=0 && slot<m_max_slots){slotdata[slot].mmiScreenReady=1;stateChanged(slot);}
 	return 0;
 }
-
-void eMMI_UI::mmiSessionDestroyed(int slot)
+void eMMI_UI::mmiSessionDestroyed(int slot) {mmiScreenClose(slot,0);}
+NativeMMIScreen eMMI_UI::getNativeScreen(int slot)
 {
-	mmiScreenClose(slot, 0);
+	if(slot<0 || slot>=m_max_slots) return {};
+	slotdata[slot].mmiScreenReady=0;return slotdata[slot].nativeScreen;
 }
-
-PyObject *eMMI_UI::getMMIScreen(int slot)
+PyObject* eMMI_UI::getMMIScreen(int slot)
 {
-	if (slot < m_max_slots)
-	{
-		slot_ui_data &data = slotdata[slot];
-		if (data.mmiScreenReady)
-		{
-			data.mmiScreenReady = 0;
-			Py_INCREF(data.mmiScreen);
-			return data.mmiScreen;
-		}
+	if(!Py_IsInitialized()) return nullptr;
+	if(slot<0 || slot>=m_max_slots || !slotdata[slot].mmiScreenReady) Py_RETURN_NONE;
+	const auto screen=getNativeScreen(slot);
+	PyObject* list=PyList_New(0);
+	PyObject* header=nullptr;
+	if(screen.kind==NativeMMIScreen::Closed) header=Py_BuildValue("(si)","CLOSE",screen.timeout);
+	else if(screen.kind==NativeMMIScreen::Enquiry) header=Py_BuildValue("(s)","ENQ");
+	else header=Py_BuildValue("(s)",screen.kind==NativeMMIScreen::Menu?"MENU":"LIST");
+	PyList_Append(list,header);Py_DECREF(header);
+	if(screen.kind==NativeMMIScreen::Enquiry){
+		PyObject* row=Py_BuildValue("(sisi)","PIN",screen.answerLength,screen.prompt.c_str(),screen.blind?1:0);
+		PyList_Append(list,row);Py_DECREF(row);
 	}
-	Py_RETURN_NONE;
+	for(const auto& text:screen.texts){
+		const char* kind=text.type==0?"TITLE":text.type==1?"SUBTITLE":text.type==2?"BOTTOM":"TEXT";
+		PyObject* row=Py_BuildValue("(ssi)",kind,text.value.c_str(),text.type>2?text.type-2:-1);
+		PyList_Append(list,row);Py_DECREF(row);
+	}
+	return list;
 }

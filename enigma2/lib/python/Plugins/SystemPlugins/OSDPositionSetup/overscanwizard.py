@@ -86,7 +86,7 @@ class OverscanWizard(ConfigListScreen, Screen):
 			self["introduction"].setText(_("It seems you did not see all the eight arrow heads. This means your TV "
 				"has overscan enabled, and is not configured properly.\n\n"
 				"Please refer to your TV's manual to find how you can disable overscan on your TV. Look for terms like 'Just fit', 'Full width', etc. "
-				"If you can't find it, ask other users at http://forums.openpli.org.\n\n"))
+				"For further assistance, consult Magic Box OS support.\n\n"))
 			self.list.append((_("Did you see all eight arrow heads?"), self.yes_no))
 			self.yes_no.value = True
 			self.save_new_position = False
@@ -124,7 +124,7 @@ class OverscanWizard(ConfigListScreen, Screen):
 			self.yes_no.value = True
 			self.list.append((_("Do you want to quit the overscan wizard?"), self.yes_no))
 		elif self.step == 6:
-			config.skin.primary_skin.value = "PLi-HD/skin.xml"
+			config.skin.primary_skin.value = "MagicBox/skin.xml"
 			config.save()
 			self["introduction"].setText(_("The user interface of the receiver will now restart to select the selected skin"))
 			quitMainloop(3)

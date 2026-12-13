@@ -1,0 +1,41 @@
+Skip CPS1 priority passes and tiles with no visible priority pen.
+
+--- a/src/burn/drv/capcom/cps_draw.cpp
++++ b/src/burn/drv/capcom/cps_draw.cpp
+@@ -253,7 +253,14 @@
+       }
+ 
+    /* prepare layer 2 */
+-   DrawScroll2Init(0);
++   if (nDrawMask & 4)
++      DrawScroll2Init(0);
++
++   UINT16 visiblePriorityPens = 0;
++   if (!Cps1DisableBgHi) {
++      for (INT32 offset : MaskAddr)
++         visiblePriorityPens |= BURN_ENDIAN_SWAP_INT16(*((UINT16 *)(CpsSaveReg[0] + offset)));
++   }
+ 
+    /* draw layers, bottom -> top */
+    for (i=3;i>=0;i--)
+@@ -265,7 +272,7 @@
+          if (nDrawMask & 1)
+             CpsObjDrawDoX(0,7);
+ 
+-         if (!Cps1DisableBgHi)
++         if (i < 3 && (visiblePriorityPens & 0x7fff))
+          {
+             nBgHi=1;
+             switch (Draw[i+1])
+--- a/src/burn/drv/capcom/cpst.cpp
++++ b/src/burn/drv/capcom/cpst.cpp
+@@ -85,6 +85,9 @@
+ 
+ static INT32 CpstOneBgHi(void)
+ {
++   // Pen zero is transparent and maps to bit 15 in the priority register.
++   if (!(CpstPmsk & 0x7fff))
++      return 0;
+    INT32 nFun;
+    INT32 nSize=(nCpstType&24)+8;
+ 

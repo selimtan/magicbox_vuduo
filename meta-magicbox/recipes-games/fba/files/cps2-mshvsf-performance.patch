@@ -1,0 +1,257 @@
+Subject: [PATCH] Reuse CPS2 tiles and recognize the MSHVSF scheduler loop
+Upstream-Status: Inappropriate [Vu+ Duo specific optimization]
+
+--- a/src/burn/drv/capcom/cps_draw.c
++++ b/src/burn/drv/capcom/cps_draw.c
+@@ -35,8 +35,12 @@
+ #include "magicbox_scroll3_cache.h"
+ #include "magicbox_scroll2_cache.h"
+ #include "magicbox_ringtiles.h"
++#include "cps2-scroll3-tiles.h"
+ void DrawFnInit(void)
+ {
++ const char *name=BurnDrvGetTextA(DRV_NAME);
++ scroll3TileReuse=name&&!strcmp(name,"mshvsf");
++ scroll3Graphics=0;
+  MBScroll3Reset();MBScroll2Reset();MBRingReset();
+ }
+ 
+@@ -192,7 +196,7 @@
+ 	return 0;
+ }
+ 
+-static INT32 Cps2Scr3Draw(UINT8 *Base, INT32 sx, INT32 sy)
++static INT32 Cps2Scr3Draw(UINT8 *Base, INT32 sx, INT32 sy, int reuse)
+ {
+ 	INT32 x, y;
+ 	INT32 iy;
+@@ -240,6 +244,8 @@
+ 
+          a = BURN_ENDIAN_SWAP_INT16(pst[1]);
+ 
++         if(reuse && scroll3Copy(t,a,sx+(x<<5),sy+(y<<5)))
++            continue;
+          CpstSetPal(0x60 | (a & 0x1F));
+ 
+          nCpstX    = sx + (x << 5);
+@@ -283,7 +289,8 @@
+    if (!Find)
+       return 1;
+ 
+-   if(!MBRingDraw(3,Find,nScrX,nScrY)){if(MBRingCacheEnabled||!MBScroll3Draw(Find,nScrX,nScrY))Cps2Scr3Draw(Find, nScrX, nScrY);}
++   if(scroll3Begin())Cps2Scr3Draw(Find,nScrX,nScrY,1);
++   else if(!MBRingDraw(3,Find,nScrX,nScrY)){if(MBRingCacheEnabled||!MBScroll3Draw(Find,nScrX,nScrY))Cps2Scr3Draw(Find,nScrX,nScrY,0);}
+    return 0;
+ }
+ 
+--- a/src/burn/drv/capcom/cps_run.c
++++ b/src/burn/drv/capcom/cps_run.c
+@@ -288,8 +288,13 @@
+ 	return;
+ }
+ 
++/* The scheduler's CMPI immediate differs in the MSHVSF program. */
++unsigned MBCPS2TaskSuffix=0x0121;
++
+ INT32 Cps2Frame()
+ {
++ const char *driver=BurnDrvGetTextA(DRV_NAME);
++ MBCPS2TaskSuffix=driver&&!strcmp(driver,"mshvsf")?0x1027:0x0121;
+  MBCPS2TaskBatchFrame();
+ 	INT32 nDisplayEnd, nNext;									// variables to keep track of executed 68K cyles
+ 	INT32 i;
+--- a/src/burn/drv/capcom/magicbox_ringtiles.h
++++ b/src/burn/drv/capcom/magicbox_ringtiles.h
+@@ -131,7 +131,7 @@
+  const uint32_t *palette=CpsPal+layer*0x200;
+  if(mbIndexedDriver<0) {
+   const char *name=BurnDrvGetTextA(DRV_NAME);
+-  mbIndexedDriver=name&&!strncmp(name,"gigawing",8)?1:name&&!strncmp(name,"mvsc",4)?2:0;
++  mbIndexedDriver=name&&!strncmp(name,"gigawing",8)?1:name&&!strncmp(name,"mvsc",4)?2:name&&!strcmp(name,"mshvsf")?3:0;
+  }
+  if(mbIndexedDriver==2&&layer==1)return 0;
+  int indexed=MBIndexedLayersEnabled&&mbIndexedDriver==1;
+@@ -142,7 +142,9 @@
+   r->gfx=(uintptr_t)CpsGfx;r->map=(uintptr_t)map;r->gfxlen=nCpsGfxLen;r->gfxmask=nCpsGfxMask;r->offset=nCpsGfxScroll[layer];r->ssf2t=Ssf2t;r->xmcota=Xmcota;
+   memcpy(r->palette,palette,sizeof(r->palette));if(r->direct)for(unsigned i=0;i<32;++i)MBIndexColors(r,i);for(unsigned i=0;i<32;++i)r->generation[i]=1;r->valid=1;r->stable=0;
+  } else {
+-  for(unsigned i=0;i<32;++i)if(memcmp(r->palette+i*16,palette+i*16,64)){
++  const unsigned firstVisiblePen=mbIndexedDriver==3?1:0;
++  for(unsigned i=0;i<32;++i)if(memcmp(r->palette+i*16+firstVisiblePen,
++      palette+i*16+firstVisiblePen,(16-firstVisiblePen)*sizeof(uint32_t))){
+    ++palChanged;memcpy(r->palette+i*16,palette+i*16,64);if(r->direct)MBIndexColors(r,i);if(++r->generation[i]==0){r->generation[i]=1;memset(r->keys,0,r->cols*r->rows*sizeof(*r->keys));}
+   }
+  }
+@@ -174,6 +176,8 @@
+  /* The first walk records only invalid or recolored tiles. Revisit that
+     bounded list instead of rereading every visible tile a second time. */
+  if(r->paint>r->cols*r->rows)return 0;
++ if(mbIndexedDriver==3&&r->stable>=2&&palChanged<=2)
++  r->budget=0x4000;
+  for(unsigned i=0;i<r->paint;++i){unsigned xy=r->todo[i];MBRingTile(r,layer,map,xy&63,xy>>6,1);}
+ 
+  if(r->partial) {
+--- /dev/null
++++ b/src/burn/drv/capcom/cps2-scroll3-tiles.h
+@@ -0,0 +1,150 @@
++/* Cache rendered tiles by ROM address, orientation and palette revision.
++   A tile keeps its RGB565 pixels and a separate visible-pixel mask. */
++#ifndef MAGICBOX_CPS2_SCROLL3_TILES_H
++#define MAGICBOX_CPS2_SCROLL3_TILES_H
++#include <stdint.h>
++#include <string.h>
++
++enum { Scroll3Buckets = 128, Scroll3Ways = 2 };
++struct Scroll3Tile {
++    uint32_t address, revision;
++    uint8_t style;
++    uint32_t visible[32];
++    uint16_t rgb[32][32];
++};
++
++static struct Scroll3Tile scroll3Tiles[Scroll3Buckets][Scroll3Ways];
++static uint8_t scroll3Victim[Scroll3Buckets];
++static uint32_t scroll3Palette[32][16], scroll3Revision[32];
++static const uint8_t *scroll3Graphics;
++static unsigned scroll3Mask, scroll3Length, scroll3Fill;
++static int scroll3TileReuse;
++
++static uint32_t scroll3Pairs[32][256], scroll3PairRevision[32];
++static uint8_t scroll3PairVisibility[256];
++
++static void scroll3ResetTags(void)
++{
++    for (unsigned i = 0; i < Scroll3Buckets; ++i)
++        for (unsigned j = 0; j < Scroll3Ways; ++j)
++            scroll3Tiles[i][j].revision = 0;
++}
++
++static int scroll3Begin(void)
++{
++    if (!scroll3TileReuse || !CpsGfx || !CpsPal || !pBurnDraw || nBurnBpp != 2 || nBurnPitch != 768 ||
++        nStartline != 0 || nEndline != 224)
++        return 0;
++
++    if (scroll3Graphics != CpsGfx || scroll3Mask != (unsigned)nCpsGfxMask ||
++        scroll3Length != (unsigned)nCpsGfxLen) {
++        scroll3ResetTags();
++        memset(scroll3Revision, 0, sizeof(scroll3Revision));
++        memset(scroll3PairRevision, 0, sizeof(scroll3PairRevision));
++        for (unsigned pair = 0; pair < 256; ++pair)
++            scroll3PairVisibility[pair] = ((pair >> 4) ? 2 : 0) | ((pair & 15) != 0);
++        scroll3Graphics = CpsGfx;
++        scroll3Mask = nCpsGfxMask;
++        scroll3Length = nCpsGfxLen;
++    }
++    for (unsigned bank = 0; bank < 32; ++bank) {
++        const uint32_t *palette = CpsPal + 0x600 + bank * 16;
++        if (!scroll3Revision[bank] || memcmp(scroll3Palette[bank] + 1, palette + 1, 15 * sizeof(uint32_t))) {
++            memcpy(scroll3Palette[bank], palette, sizeof(scroll3Palette[bank]));
++            if (++scroll3Revision[bank] == 0) {
++                scroll3ResetTags();
++                scroll3Revision[bank] = 1;
++                scroll3PairRevision[bank] = 0;
++            }
++        }
++    }
++    scroll3Fill = 12;
++    return 1;
++}
++
++static void scroll3DecodePacked(struct Scroll3Tile *entry, unsigned offset, unsigned style)
++{
++    unsigned bank = style & 31;
++    uint32_t *pairs = scroll3Pairs[bank];
++    if (scroll3PairRevision[bank] != scroll3Revision[bank]) {
++        const uint32_t *palette = scroll3Palette[bank];
++        for (unsigned pair = 0; pair < 256; ++pair)
++            pairs[pair] = (palette[pair >> 4] & 65535U) | (palette[pair & 15] << 16);
++        scroll3PairRevision[bank] = scroll3Revision[bank];
++    }
++    const int mirror = (style & 32) != 0;
++    for (unsigned y = 0; y < 32; ++y) {
++        const uint8_t *row = scroll3Graphics + offset + (style & 64 ? 31 - y : y) * 16;
++        uint32_t visible = 0;
++        for (unsigned block = 0; block < 4; ++block) {
++            uint32_t pixels;
++            memcpy(&pixels, row + (mirror ? 3 - block : block) * 4, 4);
++            if (mirror)
++                pixels = ((pixels & 0xf0f0f0f0U) >> 4) | ((pixels & 0x0f0f0f0fU) << 4);
++            for (unsigned j = 0; j < 4; ++j) {
++                unsigned pair = (pixels >> ((mirror ? j : 3 - j) * 8)) & 255;
++                memcpy(entry->rgb[y] + block * 8 + j * 2, pairs + pair, 4);
++                visible = (visible << 2) | scroll3PairVisibility[pair];
++            }
++        }
++        entry->visible[y] = visible;
++    }
++}
++
++static int scroll3Copy(unsigned address, unsigned attr, int x, int y)
++{
++    const unsigned offset = address & scroll3Mask;
++    if (offset >= scroll3Length || x <= -32 || x >= 384 || y <= -32 || y >= 224)
++        return 1;
++    if (scroll3Length - offset < 512)
++        return 0;
++
++    const unsigned bank = attr & 31;
++    const unsigned style = attr & 127;
++    const unsigned tileKey = (offset >> 9) * 128 + style;
++    const unsigned bucket = (tileKey * UINT32_C(2654435761)) >> 25;
++    const unsigned revision = scroll3Revision[bank];
++    struct Scroll3Tile *group = scroll3Tiles[bucket];
++    unsigned way = 0;
++    while (way < Scroll3Ways &&
++           (group[way].address != offset || group[way].style != style || group[way].revision != revision))
++        ++way;
++    if (way == Scroll3Ways) {
++        if (!scroll3Fill)
++            return 0;
++        --scroll3Fill;
++        way = scroll3Victim[bucket];
++        scroll3DecodePacked(&group[way], offset, style);
++        group[way].address = offset;
++        group[way].style = style;
++        group[way].revision = revision;
++    }
++    scroll3Victim[bucket] = 1 - way;
++    const struct Scroll3Tile *tile = &group[way];
++
++    const unsigned left = x < 0 ? (unsigned)-x : 0;
++    const unsigned right = x + 32 > 384 ? (unsigned)(384 - x) : 32;
++    const unsigned top = y < 0 ? (unsigned)-y : 0;
++    const unsigned bottom = y + 32 > 224 ? (unsigned)(224 - y) : 32;
++    const uint32_t clip = (UINT32_MAX >> left) & (UINT32_MAX << (32 - right));
++    uint16_t *dest = (uint16_t *)pBurnDraw + (y + (int)top) * 384 + x + (int)left;
++    for (unsigned row = top; row < bottom; ++row, dest += 384) {
++        uint32_t visible = tile->visible[row] & clip;
++        if (visible == UINT32_MAX) {
++            memcpy(dest, tile->rgb[row], 64);
++            continue;
++        }
++        while (visible) {
++            unsigned first = __builtin_clz(visible);
++            uint32_t clear = ~(visible << first);
++            unsigned last = clear ? first + (unsigned)__builtin_clz(clear) : 32;
++            if (last == first + 1)
++                dest[first - left] = tile->rgb[row][first];
++            else
++                memcpy(dest + first - left, tile->rgb[row] + first, (last - first) * sizeof(uint16_t));
++            visible = last == 32 ? 0 : visible & (UINT32_MAX >> last);
++        }
++    }
++    return 1;
++}
++#endif
+--- a/src/cpu/c68k/magicbox_taskpoll.h
++++ b/src/cpu/c68k/magicbox_taskpoll.h
+@@ -90,7 +90,7 @@
+  #define MB_WORD(W) do{if(MBPollWord(CPU,at)!=(unsigned)(W))return;at+=2;}while(0)
+  MB_WORD(0x46fc);unsigned sr=MBPollWord(CPU,at);at+=2;if(sr!=0x2600&&sr!=0x2300)return;
+  cycles=98;
+- if(MBPollWord(CPU,at)==0x0c81){at+=2;MB_WORD(0x1972);MB_WORD(0x0121);cycles+=12;}
++ if(MBPollWord(CPU,at)==0x0c81){extern unsigned MBCPS2TaskSuffix;at+=2;MB_WORD(0x1972);MB_WORD(MBCPS2TaskSuffix);cycles+=12;}
+  MB_WORD(0x4a2d);displacement=(short)MBPollWord(CPU,at);at+=2;
+  unsigned branch=MBPollWord(CPU,at);at+=2;if((branch&0xff00)!=0x6600||!(branch&255))return;
+  unsigned move=MBPollWord(CPU,at);at+=2;

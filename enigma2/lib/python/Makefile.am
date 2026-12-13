@@ -1,16 +1,3 @@
-installdir = $(pkglibdir)/python
-
-SUBDIRS = Components Tools Screens Plugins
-
-install_PYTHON = \
-	e2reactor.py \
-	GlobalActions.py \
-	keyids.py \
-	keymapparser.py \
-	Navigation.py \
-	NavigationInstance.py \
-	RecordTimer.py \
-	ServiceReference.py \
-	skin.py \
-	StartEnigma.py \
-	timer.py
+# Product UI, configuration, navigation and timers are C++.
+# Do not install the upstream Python Screen/session/plugin startup tree.
+EXTRA_DIST =

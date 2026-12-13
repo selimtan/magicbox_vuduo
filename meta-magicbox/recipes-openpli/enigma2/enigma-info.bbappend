@@ -13,4 +13,7 @@ python __anonymous () {
     body = body.replace(identity, "displaydistro='Magic Box OS'")
     d.setVar("do_install", body.replace(describe, describe + " --always"))
 }
-PR_append = ".magicbox1"
+DISTRO_NAME = "magicbox"
+DISTRO_VERSION = "2.0.0"
+DEVELOPER_NAME = "magicbox"
+PR_append = ".magicbox2"

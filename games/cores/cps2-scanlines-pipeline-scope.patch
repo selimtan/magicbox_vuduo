@@ -1,0 +1,45 @@
+--- a/src/burn/drv/capcom/cps.h
++++ b/src/burn/drv/capcom/cps.h
+@@ -324,6 +324,7 @@
+    INT32 line[MAX_RASTER+2];
+ } MBRasterSnapshot;
+ 
++int MBCpsScanlinesProfile(const char *driver);
+ extern const MBRasterSnapshot *MBDrawRaster;
+ static INLINE const UINT8 *MBDrawReg(unsigned slice)
+ {
+--- a/src/burn/drv/capcom/cps_obj.c
++++ b/src/burn/drv/capcom/cps_obj.c
+@@ -34,7 +34,7 @@
+ INT32 CpsObjInit(void)
+ {
+    const char *driver = BurnDrvGetTextA(DRV_NAME);
+-   predecodeSprites = driver && (!strcmp(driver,"xmvsf") || !strcmp(driver,"sfa2"));
++   predecodeSprites = MBCpsScanlinesProfile(driver);
+    if (predecodeSprites)
+       fprintf(stderr,"CPS2_PREDECODED_SPRITES %s\n",driver);
+    INT32 i;
+--- a/src/burn/drv/capcom/cps_run.c
++++ b/src/burn/drv/capcom/cps_run.c
+@@ -22,6 +22,12 @@
+ extern void MBSoundStartTask(void (*task)(void));
+ extern void MBSoundWait(void);
+ 
++int MBCpsScanlinesProfile(const char *driver)
++{
++   return driver && (!strcmp(driver,"xmvsf") || !strcmp(driver,"sfa2") ||
++                     !strcmp(driver,"sfa3") || !strcmp(driver,"hsf2") ||
++                     !strcmp(driver,"sfz2al") || !strcmp(driver,"ssf2t") || !strcmp(driver,"mshvsf"));
++}
+ int MBCps2PipelineAvailable(void)
+ {
+    return mbParallelPainting && mbOutputParallel && !bCpsUpdatePalEveryFrame;
+@@ -172,7 +178,7 @@
+ INT32 CpsRunInit()
+ {
+    const char *name = BurnDrvGetTextA(DRV_NAME);
+-   mbParallelPainting = name && (!strcmp(name,"xmvsf") || !strcmp(name,"sfa2"));
++   mbParallelPainting = MBCpsScanlinesProfile(name);
+    mbPipelinedFrame = 0;
+    mbPaintedFrames = 0;
+ 	SekInit(0, 0x68000);					// Allocate 68000

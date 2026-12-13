@@ -1,0 +1,36 @@
+--- a/frontend.cpp
++++ b/frontend.cpp
+@@ -691,9 +691,12 @@
+         const bool staticMaddenProfile = ntscProfile == SnesProfile::NtscStaticMadden;
+         const bool staticSa1Profile = ntscProfile == SnesProfile::NtscStaticSa1;
+         const bool staticSa1Parallel = ntscProfile == SnesProfile::NtscStaticSa1Parallel;
++        const bool staticPalBounded = palProfile == SnesProfile::PalRefill &&
++            (cartridgeIdentity == "f5e74f09c485d58b444ef2b168d041a1d451056b5feb295901974ca73190dbdb" ||
++             cartridgeIdentity == "8bc56d4d23638ff592715e089dfd697fe7884a388c5ac95e147973bc2ff71e72");
+         const bool staticPgaProfile = requestedCore.filename() == "snes_libretro.so" &&
+                                       !normalSnes && ntscProfile == SnesProfile::NtscStaticSa1Pga;
+-        const bool staticProfile = staticPgaProfile ||
++        const bool staticProfile = staticPgaProfile || (normalSnes && staticPalBounded) ||
+                                    (normalSnes && (startupProfile || timedSpcProfile || arcadeSpcProfile || staticFifaProfile ||
+                                                    staticWaiProfile || staticMaddenProfile || staticSa1Profile || staticSa1Parallel ||
+                                                    ntscProfile == SnesProfile::NtscStatic));
+@@ -703,7 +706,9 @@
+         const bool embeddedCore = false;
+         if (staticProfile) {
+             const char *runnerName = "magicbox-game-snes-static";
+-            if (staticPgaProfile)
++            if (staticPalBounded)
++                runnerName = "magicbox-game-snes-static-pal-bounded";
++            else if (staticPgaProfile)
+                 runnerName = "magicbox-game-snes-static-sa1-pga";
+             else if (staticSa1Parallel)
+                 runnerName = "magicbox-game-snes-static-sa1-parallel";
+@@ -723,7 +728,7 @@
+                 runnerName = "magicbox-game-snes-static-startup";
+             const auto runner = requestedCore.parent_path() / runnerName;
+             execv(runner.c_str(), argv);
+-            if (startupProfile || timedSpcProfile || arcadeSpcProfile || staticSa1Profile ||
++            if (startupProfile || timedSpcProfile || arcadeSpcProfile || staticPalBounded || staticSa1Profile ||
+                 staticSa1Parallel || staticPgaProfile || staticFifaProfile || staticWaiProfile || staticMaddenProfile) {
+                 const auto hddRunner = content.parent_path().parent_path().parent_path() /
+                     ".snes-runtime" / runnerName;

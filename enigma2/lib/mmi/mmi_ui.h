@@ -2,12 +2,22 @@
 #define __mmi_ui_h
 
 #include <string>
+#include <vector>
                 /* avoid warnigs :) */
 #undef _POSIX_C_SOURCE
 #define _POSIX_C_SOURCE 200112L
 #include <lib/python/python.h>
 
 #ifndef SWIG
+struct NativeMMIScreen
+{
+	enum Kind { Closed, Menu, List, Enquiry } kind=Closed;
+	struct Text {int type; std::string value;};
+	std::vector<Text> texts;
+	std::string prompt;
+	int answerLength=0,timeout=0;
+	bool blind=false;
+};
 struct slot_ui_data
 {
 	std::string appName;
@@ -16,6 +26,7 @@ struct slot_ui_data
 	ePyObject mmiScreen;
 	int mmiTuplePos;
 	int mmiScreenReady;
+	NativeMMIScreen nativeScreen;
 };
 #endif
 
@@ -35,6 +46,7 @@ public:
 	std::string getAppName(int slot);
 	void setAppName(int slot, const char *name);
 #ifndef SWIG
+	NativeMMIScreen getNativeScreen(int slot);
 	virtual void setInit(int slot)=0;
 	virtual void setReset(int slot)=0;
 	virtual int startMMI(int slot)=0;

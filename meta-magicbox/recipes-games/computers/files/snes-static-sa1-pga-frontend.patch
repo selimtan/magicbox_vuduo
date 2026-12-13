@@ -1,0 +1,43 @@
+--- a/frontend.cpp
++++ b/frontend.cpp
+@@ -470,7 +470,7 @@
+                 const double target = periodFrames * targetPeriods;
+                 const double depth = shared->queuedAudioFrames.load();
+                 const double limit = trimGain > 0.1
+-                    ? std::clamp(-0.03 - 0.04 * (13.0 - depth / periodFrames) / 6.0, -0.07, -0.03)
++                    ? std::clamp(-0.03 - 0.04 * (20.0 - depth / periodFrames) / 6.0, -0.07, -0.03)
+                     : -0.03;
+                 const double adjustment = std::clamp(trimGain * (depth - target) / target, limit, 0.005);
+                 sourceRate += (trimRate * (1 + adjustment) - sourceRate) * 0.25;
+@@ -695,7 +695,9 @@
+         const bool staticProfile = normalSnes &&
+                                    (startupProfile || ntscProfile == SnesProfile::NtscStatic);
+ #ifdef MAGICBOX_STATIC_SNES
+-        const bool embeddedCore = staticProfile;
++        const bool embeddedCore = !normalSnes &&
++            (cartridgeIdentity == "5abfb974ca0e56aabb3f4126817d14a546c57a5a5c6042d31196063d80996698" ||
++             cartridgeIdentity == "571d3129350bfb7cca2285499cf31dda48d1047cf9eaef122c8c33dffa9ad296");
+ #else
+         const bool embeddedCore = false;
+         if (staticProfile) {
+@@ -861,7 +863,7 @@
+         const bool deepPal = bufferedPalPcm || videoProfile == SnesProfile::PalDeep;
+         const bool fastPcm = (embeddedCore && videoProfile == SnesProfile::NtscStatic) ||
+                              (usePgo && videoProfile == SnesProfile::NtscRasterReuse);
+-        const bool largeNtscPcm = fastPcm || ((videoProfile == SnesProfile::NtscRefillClock16 ||
++        const bool largeNtscPcm = embeddedCore || fastPcm || ((videoProfile == SnesProfile::NtscRefillClock16 ||
+                                              videoProfile == SnesProfile::NtscRaster) && usePgo);
+         const bool trimNtscClock = largeNtscPcm || (videoProfile == SnesProfile::NtscRefillClock && usePgo);
+         const bool refillPal = videoProfile == SnesProfile::PalRefill || videoProfile == SnesProfile::PalRaster52 ||
+@@ -880,9 +882,9 @@
+         unsigned audioPeriods = bufferedNtsc || bufferedPalPcm ? 8 : 6;
+         if (largeNtscPcm) audioPeriods = 16;
+         else if (refillQueue) audioPeriods = palTiming || trimNtscClock || videoProfile == SnesProfile::NtscRefillPcm ? 12 : 10;
+-        const bool ntscReserve = videoProfile == SnesProfile::NtscRefillClock16 && usePgo;
++        const bool ntscReserve = embeddedCore || (videoProfile == SnesProfile::NtscRefillClock16 && usePgo);
+         if (fasterPal) audioPeriods = 16;
+-        if (ntscReserve) audioPeriods = 26;
++        if (ntscReserve) audioPeriods = 29;
+         const double audioFeedbackGain = fastPcm || ntscReserve ? 0.12 : (trimNtscClock ? 0.03 : 0.0);
+         audio->start(audioRate, playbackFps, adaptAudioClock, audioPeriods, audioFeedbackGain);
+ #else

@@ -50,6 +50,7 @@ public:
 	virtual eSize size() { return res; };
 	virtual void update()=0;
 #ifdef HAVE_TEXTLCD
+	bool writeText(const std::string &text) const;
 	virtual void renderText(ePoint start, const char *text);
 #endif
 #endif

@@ -4,6 +4,7 @@
 
 // Shared decoded wallpaper: home and every Settings page use the same surface.
 gPixmap *magicBoxBackground(int width);
+void releaseMagicBoxBackground();
 
 class eMagicBoxUpdates
 {

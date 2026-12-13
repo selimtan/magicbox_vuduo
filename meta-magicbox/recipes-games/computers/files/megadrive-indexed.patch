@@ -1,0 +1,42 @@
+Subject: [PATCH] Submit supported PicoDrive indexed frames to the Magic Box presenter
+Upstream-Status: Inappropriate [Magic Box video interface]
+
+--- a/platform/libretro/libretro.c
++++ b/platform/libretro/libretro.c
+@@ -93,6 +93,8 @@
+ static retro_input_state_t input_state_cb;
+ static retro_environment_t environ_cb;
+ static retro_audio_sample_batch_t audio_batch_cb;
++typedef void (*mb_indexed_callback)(const void *, unsigned, unsigned, size_t, const uint32_t *, unsigned);
++static mb_indexed_callback mb_indexed_video;
+ 
+ #define VOUT_MAX_WIDTH 320
+ #define VOUT_MAX_HEIGHT 240
+@@ -649,6 +651,7 @@
+    };
+ 
+    environ_cb = cb;
++   environ_cb(0x4d420100U, &mb_indexed_video);
+ 
+    libretro_set_core_options(environ_cb,
+          &option_categories_supported);
+@@ -2487,6 +2490,19 @@
+       /* 8 bit renderers have an extra offset for SMS wíth 1st tile blanked */
+       if (vout_width == 248)
+          ps += 8;
++      if (mb_indexed_video && vout_format == PDF_8BIT && !vout_ghosting &&
++          !(PicoIn.AHW & (PAHW_PICO | PAHW_SMS))) {
++         uint32_t colors[256];
++         for (unsigned entry = 0; entry < 256; ++entry) {
++            const unsigned r = pal[entry] >> 11;
++            const unsigned g = (pal[entry] >> 5) & 63;
++            const unsigned b = pal[entry] & 31;
++            colors[entry] = 0xff000000u | ((r << 3 | r >> 2) << 16) |
++                           ((g << 2 | g >> 4) << 8) | (b << 3 | b >> 2);
++         }
++         mb_indexed_video(ps, vout_width, vout_height, 328, colors, 256);
++         return;
++      }
+       /* Copy, and skip the leftmost 8 columns again */
+       for (i = 0; i < vout_height; i++, ps += 8) {
+          for (x = 0; x < vout_width; x+=4) {

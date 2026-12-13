@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080">
+  <rect width="1920" height="1080" fill="#07101d"/>
+  <path d="M0 540 H1920 M960 0 V1080 M0 0 L1920 1080 M1920 0 L0 1080" stroke="#364458" stroke-width="2"/>
+  <rect x="1" y="1" width="1918" height="1078" fill="none" stroke="white" stroke-width="2"/>
+  <rect x="96" y="54" width="1728" height="972" fill="none" stroke="#ffe600" stroke-width="4"/>
+  <rect x="192" y="108" width="1536" height="864" fill="none" stroke="#46eb60" stroke-width="4"/>
+  <circle cx="960" cy="540" r="330" fill="#07101d" stroke="#3ee8ff" stroke-width="2"/>
+  <path d="M960 495 V585 M915 540 H1005" stroke="white" stroke-width="2"/>
+  <g fill="white" font-family="DejaVu Sans, sans-serif" text-anchor="middle">
+    <text x="960" y="388" font-size="42" font-weight="bold">Magic Box OS</text>
+    <text x="960" y="443" font-size="25">16:9 · EKRAN SINIRI TESTİ</text>
+    <text x="960" y="636" font-size="25" fill="#ffe600">%5 iç sınır</text>
+    <text x="960" y="677" font-size="25" fill="#46eb60">%10 iç sınır</text>
+    <text x="960" y="740" font-size="21">Dış beyaz çizginin tamamı görünmelidir.</text>
+    <text x="960" y="33" font-size="22">ÜST / TOP · %0</text>
+    <text x="960" y="1066" font-size="22">ALT / BOTTOM · %0</text>
+    <text x="120" y="533" font-size="22" transform="rotate(-90 120 533)">SOL / LEFT · %0</text>
+    <text x="1800" y="533" font-size="22" transform="rotate(90 1800 533)">SAĞ / RIGHT · %0</text>
+  </g>
+  <g fill="white">
+    <path d="M0 0 L24 0 L0 24 M1920 0 L1896 0 L1920 24 M0 1080 L24 1080 L0 1056 M1920 1080 L1896 1080 L1920 1056"/>
+  </g>
+</svg>

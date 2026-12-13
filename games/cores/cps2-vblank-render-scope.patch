@@ -1,0 +1,51 @@
+--- a/src/burn/drv/capcom/cps_obj.c
++++ b/src/burn/drv/capcom/cps_obj.c
+@@ -34,9 +34,7 @@
+ INT32 CpsObjInit(void)
+ {
+    const char *driver = BurnDrvGetTextA(DRV_NAME);
+-   const int nameIs1944 = driver && !strcmp(driver, "1944");
+-   predecodeSprites = driver && (!strcmp(driver,"1944") || !strcmp(driver,"msh") ||
+-         !strcmp(driver,"xmcota") || !strcmp(driver,"cybots") || !strcmp(driver,"ringdest"));
++   predecodeSprites = driver && (!strcmp(driver,"xmvsf") || !strcmp(driver,"sfa2"));
+    if (predecodeSprites)
+       fprintf(stderr,"CPS2_PREDECODED_SPRITES %s\n",driver);
+    INT32 i;
+@@ -59,11 +57,6 @@
+    memset(ZBuf, 0, 384 * 224 * 2);
+    memset(mb1944Depth, 0, sizeof(mb1944Depth));
+    mb1944EmptyCount = mb1944OpaqueCount = 0;
+-   if (nameIs1944 && nCpsGfxLen >= 128) {
+-      mb1944Coverage = (UINT8 *)BurnMalloc(nCpsGfxLen >> 7);
+-      if (mb1944Coverage)
+-         memset(mb1944Coverage, 0, nCpsGfxLen >> 7);
+-   }
+    nMaxZMask = nZOffset = 0;
+    nMaxZValue = 1;
+ 
+--- a/src/burn/drv/capcom/cps_run.c
++++ b/src/burn/drv/capcom/cps_run.c
+@@ -143,8 +143,7 @@
+ INT32 CpsRunInit()
+ {
+    const char *name = BurnDrvGetTextA(DRV_NAME);
+-   mbParallelPainting = name && (!strcmp(name,"1944") || !strcmp(name,"msh") ||
+-         !strcmp(name,"ringdest") || !strcmp(name,"xmcota") || !strcmp(name,"cybots"));
++   mbParallelPainting = name && (!strcmp(name,"xmvsf") || !strcmp(name,"sfa2"));
+    mbPaintedFrames = 0;
+ 	SekInit(0, 0x68000);					// Allocate 68000
+ 	
+--- a/src/burn/drv/capcom/cps_draw.c
++++ b/src/burn/drv/capcom/cps_draw.c
+@@ -43,10 +43,7 @@
+ void DrawFnInit(void)
+ {
+  const char *name=BurnDrvGetTextA(DRV_NAME);
+- const int useMeasuredScroll3 = name && (!strcmp(name, "1944") || !strcmp(name, "ringdest") || !strcmp(name, "xmcota"));
+- scroll3TileReuse = useMeasuredScroll3 || (name && !strcmp(name, "mshvsf"));
+- if (useMeasuredScroll3)
+-    fprintf(stderr, "CPS2_SCROLL3_REUSE_ENABLED %s\n", name);
++ scroll3TileReuse = name && !strcmp(name,"mshvsf");
+  scroll3Graphics=0;
+  MBScroll3Reset();MBScroll2Reset();MBRingReset();
+ }

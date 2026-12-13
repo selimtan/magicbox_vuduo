@@ -1,0 +1,80 @@
+[
+  {
+    "name": "fbalpha2012_cps1",
+    "url": "https://github.com/libretro/fbalpha2012_cps1.git",
+    "revision": "5542c1848ef81e92db311193b01dc349bc29d7cc",
+    "archive_sha256": "444d5f0e4f60862dbc0fecaeb700c515a5fd156c07aa7bbbcda287b9c1615717",
+    "catalog_patches": ["cps1-rom-revisions.patch"],
+    "catalog_titles": {"willow": "Willow"}
+  },
+  {
+    "name": "fbalpha2012_cps2",
+    "url": "https://github.com/libretro/fbalpha2012_cps2.git",
+    "revision": "e3f3ae46f120228b74d41e2b2862f1fbf1d7eb5b",
+    "archive_sha256": "34d1f2d30995c51c4631e2ca34650d831b8b92cd3b02bca3d320772c671dd426"
+  },
+  {
+    "name": "fbalpha2012_neogeo",
+    "url": "https://github.com/libretro/fbalpha2012_neogeo.git",
+    "revision": "e092097037d494c50d17c5144a2758d68538061b",
+    "archive_sha256": "ab2258eb154e590715c081e72d84e39162a0f6f0dd2053a1d9489f79461a6d3f",
+    "catalog_patches": ["neogeo-test240p.patch"],
+    "sprite_codec": {
+      "url": "https://github.com/lz4/lz4.git",
+      "revision": "d44371841a2f1728a3f36839fd4b7e872d0927d3",
+      "patched_files": {
+        "lz4.c": "f37aade878f2ac41f6136412c423ffca87dfaa350f78f590f1917ab9d5a89d2e",
+        "lz4.h": "c9b52a14c2c93fe5c435a09054cc8f1bf5d94a3ce1a38dc51296a92ce409f8e4",
+        "LICENSE": "d15d99c8dc6b0ec22174c0e563a95bc40f9363ca7f9d9d793bb5c5a8e8d0af71"
+      },
+      "hot_page_headers": [
+        "neo-hot-pages.h",
+        "neo-hot-pages-kof2003.h",
+        "neo-hot-pages-samsh5sp.h"
+      ]
+    }
+  },
+  {
+    "name": "fbalpha2012_sega",
+    "url": "https://github.com/libretro/fbalpha2012.git",
+    "revision": "0ce31536bef3162fe7e69ff5f555334ec4913cef",
+    "archive_sha256": "6825b86c65887fc92ba02c07059d8225113bcca7764dab84ce21da18954c33af",
+    "source_subdir": "svn-current/trunk",
+    "driver_ids": [
+      "shdancer",
+      "shdancer1",
+      "shdancerj"
+    ]
+  },
+  {
+    "name": "fbalpha2012_atari",
+    "url": "https://github.com/libretro/fbalpha2012.git",
+    "revision": "0ce31536bef3162fe7e69ff5f555334ec4913cef",
+    "archive_sha256": "6825b86c65887fc92ba02c07059d8225113bcca7764dab84ce21da18954c33af",
+    "source_subdir": "svn-current/trunk",
+    "driver_ids": [
+      "atetris",
+      "atetrisa",
+      "atetrisb",
+      "atetrisb2",
+      "atetrisc",
+      "atetrisc2"
+    ]
+  },
+  {
+    "name": "fbalpha2012_cps3",
+    "url": "https://github.com/libretro/fbalpha2012.git",
+    "revision": "0ce31536bef3162fe7e69ff5f555334ec4913cef",
+    "archive_sha256": "6825b86c65887fc92ba02c07059d8225113bcca7764dab84ce21da18954c33af",
+    "source_subdir": "svn-current/trunk",
+    "driver_ids": ["jojobane", "jojon", "redearth", "sfiii", "sfiii2", "sfiii3"],
+    "catalog_titles": {
+      "jojobane": "JoJo's Bizarre Adventure: Heritage for the Future",
+      "jojon": "JoJo's Venture",
+      "redearth": "Red Earth / Warzard",
+      "sfiii": "Street Fighter III: New Generation",
+      "sfiii2": "Street Fighter III: 2nd Impact – Giant Attack",
+      "sfiii3": "Street Fighter III: 3rd Strike – Fight for the Future"
+    }
+  }
+]

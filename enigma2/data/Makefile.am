@@ -3,6 +3,8 @@ SUBDIRS = countries display fonts extensions keymaps skin_default rc_models hw_i
 dist_pkgdata_DATA = \
 	black.mvi \
 	radio.mvi \
+	magicbox-radio.svg \
+	Scanlines75Dx4_j4.png \
 	encoding.conf \
 	freesat.t1 \
 	freesat.t2 \

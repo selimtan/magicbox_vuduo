@@ -3,7 +3,6 @@ installdir = $(pkglibdir)/python/Components
 SUBDIRS = Sources Converter Renderer Addons
 
 install_PYTHON = \
-	MagicBoxHome.py \
 	ActionMap.py PerServiceDisplay.py \
 	Button.py HTMLComponent.py ProgressBar.py TimerList.py config.py        \
 	ServiceList.py VariableText.py                                          \

@@ -3,6 +3,7 @@
 #include <lib/dvb/db.h>
 #include <lib/magicbox/tkgsstore.h>
 #include <lib/dvb/dvb.h>
+#include <lib/dvb_ci/dvbci.h>
 #include <lib/dvb/frontend.h>
 #include <lib/dvb/epgcache.h>
 #include <lib/base/cfile.h>
@@ -278,36 +279,8 @@ int eDVBService::isPlayable(const eServiceReference &ref, const eServiceReferenc
 
 		if (res_mgr->canAllocateChannel(chid, chid_ignore, chid_ignore_sr, system, simulate))
 		{
-			bool use_ci_assignment = eConfigManager::getConfigBoolValue("config.misc.use_ci_assignment", false);
-			if (use_ci_assignment)
-			{
-				int is_ci_playable = 1;
-				PyObject *pName, *pModule, *pFunc;
-				PyObject *pArgs, *pArg, *pResult;
-				Py_Initialize();
-				pName = PyUnicode_FromString("Tools.CIHelper");
-				pModule = PyImport_Import(pName);
-				Py_DECREF(pName);
-				if (pModule != NULL)
-				{
-					pFunc = PyObject_GetAttrString(pModule, "isPlayable");
-					if (pFunc)
-					{
-						pArgs = PyTuple_New(1);
-						pArg = PyUnicode_FromString(ref.toString().c_str());
-						PyTuple_SetItem(pArgs, 0, pArg);
-						pResult = PyObject_CallObject(pFunc, pArgs);
-						Py_DECREF(pArgs);
-						if (pResult != NULL)
-						{
-							is_ci_playable = PyLong_AsLong(pResult);
-							Py_DECREF(pResult);
-							return is_ci_playable;
-						}
-					}
-				}
-				eDebug("[eDVBService] isPlayble... error in python code");
-				PyErr_Print();
+			if(eConfigManager::getConfigBoolValue("config.misc.use_ci_assignment",false)){
+				auto ci=eDVBCIInterfaces::getInstance();if(ci&&!ci->isNativeServicePlayable(ref))return 0;
 			}
 			return 1;
 		}

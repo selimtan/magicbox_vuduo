@@ -1,0 +1,309 @@
+diff --git a/machine/m68k.cpp b/machine/m68k.cpp
+index a7a85c4..56ce3e7 100644
+--- a/machine/m68k.cpp
++++ b/machine/m68k.cpp
+@@ -9,6 +9,7 @@
+ 
+ #include <bit>
+ #include <cstdio>
++#include <stdexcept>
+ #include <cstdlib>
+ #include <map>
+ #include <tuple>
+@@ -327,10 +328,59 @@ uint32_t M68K::Step() {
+ }
+ 
+ void M68K::Interpret(uint32_t address) {
++#ifdef MAGICBOX_REQUIRE_RECOMPILED_CPU
++    char message[64];
++    std::snprintf(message, sizeof(message), "Recompile M68K %06X: yerel blok eksik.", static_cast<unsigned>(address));
++    throw std::runtime_error(message);
++#else
++    if (interpreted < 8 || address != pc) std::fprintf(stderr, "RECOMPILE M68K fallback pc=%06X\n", static_cast<unsigned>(address));
++    ++interpreted;
+     pc = address;
+     m_cycles = 0;
+     ExecuteOne();
+     cycles += m_cycles;
++#endif
++}
++
++unsigned M68K::DivideWord(unsigned reg2, uint16_t source, bool isSigned, uint32_t nextPC, unsigned addressCycles) {
++    if (source == 0) {
++        Exception(5, nextPC, -1);
++        flagN = flagZ = flagV = flagC = false;
++        return 42;
++    }
++    flagZ = flagC = false;
++    if (isSigned) {
++        const int32_t dividend = static_cast<int32_t>(d[reg2]);
++        const int16_t divisor = static_cast<int16_t>(source);
++        const int64_t quotient = static_cast<int64_t>(dividend) / divisor;
++        const int64_t remainder = static_cast<int64_t>(dividend) % divisor;
++        const uint32_t magnitude = static_cast<uint32_t>(dividend < 0 ? -static_cast<int64_t>(dividend) : dividend);
++        const uint32_t limit = static_cast<uint32_t>(std::abs(static_cast<int32_t>(divisor))) << 16;
++        if (magnitude >= limit && divisor != -0x8000) {
++            flagN = flagV = true;
++        } else {
++            flagZ = quotient == 0;
++            flagV = quotient != static_cast<int16_t>(quotient);
++            if (flagV) {
++                flagN = true;
++            } else {
++                d[reg2] = static_cast<uint16_t>(quotient) | (static_cast<uint32_t>(static_cast<uint16_t>(remainder)) << 16);
++                flagN = quotient & 0x8000;
++            }
++        }
++        return 158 + addressCycles;
++    } else {
++        const uint32_t quotient = d[reg2] / source, remainder = d[reg2] % source;
++        flagZ = quotient == 0;
++        flagV = quotient > 0xFFFF;
++        if (flagV) {
++            flagN = true;
++        } else {
++            d[reg2] = quotient | (remainder << 16);
++            flagN = quotient & 0x8000;
++        }
++        return 140 + addressCycles;
++    }
+ }
+ 
+ void M68K::Execute(uint16_t op) {
+@@ -777,46 +827,7 @@ void M68K::Execute(uint16_t op) {
+                 m_cycles += operandCycles(1);
+                 return;
+             }
+-            if (source == 0) {
+-                Exception(5, pc, -1);
+-                flagN = flagZ = flagV = flagC = false;
+-                m_cycles += 42;
+-                return;
+-            }
+-            flagZ = flagC = false;
+-            if (isSigned) {
+-                const int32_t dividend = static_cast<int32_t>(d[reg2]);
+-                const int16_t divisor = static_cast<int16_t>(source);
+-                const int64_t quotient = static_cast<int64_t>(dividend) / divisor;
+-                const int64_t remainder = static_cast<int64_t>(dividend) % divisor;
+-                const uint32_t magnitude = static_cast<uint32_t>(dividend < 0 ? -static_cast<int64_t>(dividend) : dividend);
+-                const uint32_t limit = static_cast<uint32_t>(std::abs(static_cast<int32_t>(divisor))) << 16;
+-                if (magnitude >= limit && divisor != -0x8000) {
+-                    flagN = flagV = true;
+-                } else {
+-                    flagZ = quotient == 0;
+-                    flagV = quotient != static_cast<int16_t>(quotient);
+-                    if (flagV) {
+-                        flagN = true;
+-                    } else {
+-                        d[reg2] = static_cast<uint16_t>(quotient) | (static_cast<uint32_t>(static_cast<uint16_t>(remainder)) << 16);
+-                        flagN = quotient & 0x8000;
+-                    }
+-                }
+-                m_cycles += 158;
+-            } else {
+-                const uint32_t quotient = d[reg2] / source, remainder = d[reg2] % source;
+-                flagZ = quotient == 0;
+-                flagV = quotient > 0xFFFF;
+-                if (flagV) {
+-                    flagN = true;
+-                } else {
+-                    d[reg2] = quotient | (remainder << 16);
+-                    flagN = quotient & 0x8000;
+-                }
+-                m_cycles += 140;
+-            }
+-            m_cycles += operandCycles(1);
++            m_cycles += DivideWord(reg2, source, isSigned, pc, operandCycles(1));
+             return;
+         }
+         if ((op & 0x01F0) == 0x0100) { // SBCD / ABCD
+diff --git a/machine/m68k.h b/machine/m68k.h
+index cebb1ea..f5116fd 100644
+--- a/machine/m68k.h
++++ b/machine/m68k.h
+@@ -243,6 +243,7 @@ public:
+         }
+     }
+     void Serialize(Archive &ar); // save states (runtime/state.h)
++    unsigned DivideWord(unsigned reg, uint16_t source, bool isSigned, uint32_t nextPC, unsigned addressCycles);
+ 
+     // --- arithmetic and flags, shared by the interpreter and translated code ---
+     // Sizes: 0 a byte, 1 a word, 2 a long word
+diff --git a/runtime/recomp.cpp b/runtime/recomp.cpp
+index 5946f98..67a33af 100644
+--- a/runtime/recomp.cpp
++++ b/runtime/recomp.cpp
+@@ -563,9 +563,7 @@ void M68K::Run(uint64_t until, Mode mode) {
+                 Remember(pc);
+             }
+             const bool inRam = pc >= 0x800000;
+-            ExecuteOne();
+-            cycles += m_cycles;
+-            interpreted++;
++            Interpret(pc);
+             interpretedRam += inRam;
+             if (m_jumped) {
+                 Record(pc); // (a computed jump, a return, an exception: a place the translator should start from)
+diff --git a/runtime/recomp_z80.cpp b/runtime/recomp_z80.cpp
+index e18526d..81b2564 100644
+--- a/runtime/recomp_z80.cpp
++++ b/runtime/recomp_z80.cpp
+@@ -72,17 +72,20 @@ void Z80::Run(uint64_t until, Mode runMode) {
+             return;
+         }
+         if (m_afterEI) {
+-            // The instruction after EI is done before an interrupt can be taken (always by the interpreter,
+-            // so that this is the same however the rest is run)
+             m_afterEI = false;
+-            m_cycles = 0;
+-            m_jumped = false;
+-            refresh++;
+-            Execute(FetchOpcode(), 0);
+-            cycles += m_cycles;
+-            if (m_jumped) {
+-                Record(pc);
++            if (runMode == Mode::Native) {
++                if (const Z80Fn fn = tables.fn[pc]) {
++                    depth = 0;
++                    budget = cycles + 1;
++                    fn(*this);
++                    budget = until;
++                    Record(pc);
++                    continue;
++                }
+             }
++            m_jumped = false;
++            Interpret(pc);
++            if (m_jumped) Record(pc);
+             continue;
+         }
+         if (const unsigned taken = TakeInterrupt()) {
+@@ -103,12 +106,8 @@ void Z80::Run(uint64_t until, Mode runMode) {
+             }
+         }
+         do {
+-            m_cycles = 0;
+             m_jumped = false;
+-            refresh++;
+-            Execute(FetchOpcode(), 0);
+-            cycles += m_cycles;
+-            interpreted++;
++            Interpret(pc);
+             if (m_jumped) {
+                 Record(pc);
+             }
+diff --git a/sound/z80.cpp b/sound/z80.cpp
+index 558d687..2a41531 100644
+--- a/sound/z80.cpp
++++ b/sound/z80.cpp
+@@ -3,6 +3,7 @@
+ 
+ #include "z80.h"
+ #include <cstdio>
++#include <stdexcept>
+ #include <cstdlib>
+ 
+ #include "../runtime/native_z80.h"
+@@ -431,11 +432,19 @@ unsigned Z80::Step() {
+ }
+ 
+ void Z80::Interpret(uint16_t address) {
++#ifdef MAGICBOX_REQUIRE_RECOMPILED_CPU
++    char message[64];
++    std::snprintf(message, sizeof(message), "Recompile Z80 %06X: yerel blok eksik.", static_cast<unsigned>(address));
++    throw std::runtime_error(message);
++#else
++    if (interpreted < 8) std::fprintf(stderr, "RECOMPILE Z80 fallback pc=%06X\n", static_cast<unsigned>(address));
++    ++interpreted;
+     pc = address;
+     m_cycles = 0;
+     refresh++;
+     Execute(FetchOpcode(), 0);
+     cycles += m_cycles;
++#endif
+ }
+ 
+ void Z80::Execute(uint8_t op, unsigned prefix) {
+diff --git a/tools/m68k.py b/tools/m68k.py
+index 3f0d1e2..bc9446d 100644
+--- a/tools/m68k.py
++++ b/tools/m68k.py
+@@ -594,7 +594,20 @@ def _decode(insn, dec, op):
+         if top == 0x4A00:
+             if size == 3:
+                 ea = dec.ea(mode, reg, 0)
+-                return by_interpreter(insn, dec, "tas %s" % ea.text, length=dec.pos - insn.addr)
++                if ea.kind not in "dm":
++                    raise NotCode()
++                insn.text = "tas %s" % ea.text
++                insn.defs = insn.kills = NZVC
++                cycles = 4 if mode == 0 else 10 + opc(0)
++
++                def emit(live, ea=ea, cycles=cycles):
++                    lines = ea.pre + ["const uint32_t value = %s;" % ea.load()]
++                    if live:
++                        lines.append(logic("value", 0))
++                    return lines + ea.store("value | 0x80") + [cyc(cycles)]
++
++                insn.emit = emit
++                return
+             ea = dec.ea(mode, reg, size)
+             if ea.kind == "i" or (ea.kind == "a" and size == 0):
+                 raise NotCode()
+@@ -696,8 +709,21 @@ def _decode(insn, dec, op):
+             ea = dec.ea(mode, reg, 1)
+             signed = bool(op & 0x0100)
+             if not is_and:
+-                return by_interpreter(insn, dec, "div%s %s,d%d" % ("s" if signed else "u", ea.text, reg2),
+-                                      length=dec.pos - insn.addr)
++                insn.text = "div%s %s,d%d" % ("s" if signed else "u", ea.text, reg2)
++                insn.defs = insn.kills = NZVC
++                # A zero divisor takes an exception and saves the pre-division flags.
++                insn.uses = ALL
++                next_pc = dec.pos
++                address_cycles = opc(1)
++
++                def emit_divide(live, ea=ea):
++                    return ea.pre + ["const uint16_t source = %s;" % ea.load(),
++                                     "c.cycles += c.DivideWord(%d, source, %s, 0x%Xu, %d);" %
++                                     (reg2, "true" if signed else "false", next_pc, address_cycles),
++                                     "if (source == 0) return;"]
++
++                insn.emit = emit_divide
++                return
+             insn.text = "mul%s %s,d%d" % ("s" if signed else "u", ea.text, reg2)
+             insn.defs = insn.kills = NZVC
+ 
+diff --git a/tools/recomp.py b/tools/recomp.py
+index 0415d4f..bd0687c 100644
+--- a/tools/recomp.py
++++ b/tools/recomp.py
+@@ -210,6 +210,11 @@ def directly(insn, mem, nxt):
+         return ["c.ReturnFromException();", "c.cycles += 20;"]
+     if op & 0xFFF0 == 0x4E40:  # trap #n
+         return ["c.Trap(%d, 0x%Xu);" % (op & 15, nxt), "c.cycles += 38;"]
++    if op in (0x007C, 0x027C, 0x0A7C):  # ori/andi/eori #value,sr
++        value = (mem[insn.addr + 2] << 8) | mem[insn.addr + 3]
++        operation = {0x007C: "|", 0x027C: "&", 0x0A7C: "^"}[op]
++        return ["c.SetSR((c.SR() %s 0x%Xu) & 0xA71Fu);" % (operation, value),
++                "c.pc = 0x%Xu;" % nxt, "c.cycles += 20;"]
+     if op == 0x46FC:  # move #value,sr
+         value = (mem[insn.addr + 2] << 8) | mem[insn.addr + 3]
+         return ["c.pc = 0x%Xu;" % nxt, "c.MoveToSR(0x%04X);" % value, "c.cycles += 16;"]
+diff --git a/tools/recompz80.py b/tools/recompz80.py
+index f697de7..2579b00 100644
+--- a/tools/recompz80.py
++++ b/tools/recompz80.py
+@@ -50,6 +50,11 @@ def discover(mem, entries, ops=None):
+                 start(nxt)
+             elif flow == "end":
+                 start(nxt)
++                # EI delays interrupt recognition by exactly one instruction. Give
++                # its successor a one-instruction block for that delayed step.
++                if insn.text == "ei" and nxt < LIMIT:
++                    following = z80.decode(mem, nxt, ops)
++                    start(nxt + following.length)
+             elif flow == "repeat":
+                 starts.add(addr)  # (it goes round by coming back to its own start)
+             if flow in ("branch", "call", "return", "jump", "stop", "end"):

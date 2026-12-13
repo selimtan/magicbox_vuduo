@@ -24,7 +24,7 @@ import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
 READER_REVISION = '5f45e50c813599d689b8cf88e12e7c79dec1728f'
-READER_TREE_SHA256 = '3bbc7f454e1c331a9db687312ea628b3ed0b2569e7ea5af8d65afa76be3dc1db'
+READER_TREE_SHA256 = '6abc2fdd6506584c5f35e06a1e0317c3bc555288b1a4750edae232bdb7b1b6e3'
 
 
 def load(name, filename):
@@ -42,14 +42,14 @@ def require(condition, message):
 def reader_identity():
     import ubireader
     base = Path(ubireader.__file__).parent
-    rows = [path.relative_to(base).as_posix()+' '+hashlib.sha256(path.read_bytes()).hexdigest()
+    rows = [path.relative_to(base).as_posix()+' '+hashlib.sha256(path.read_bytes().replace(b'\r\n', b'\n')).hexdigest()
             for path in sorted(base.rglob('*.py'))]
     digest = hashlib.sha256('\n'.join(rows).encode()).hexdigest()
     version = importlib.metadata.version('ubi-reader')
     require(version == '0.8.16' and digest == READER_TREE_SHA256,
             'The installed UBI Reader differs from the checked source revision')
     return {'reader_version': version, 'reader_reference_revision': READER_REVISION,
-            'reader_python_tree_sha256': digest,
+            'reader_python_tree_sha256': digest, 'reader_source_line_endings': 'canonical LF',
             'reader_dependencies': {name: importlib.metadata.version(name)
                                     for name in ('lzallright','zstandard','cryptography')}}
 
@@ -134,7 +134,11 @@ def inspect_volume(source, size, leb, patterns):
         count, total, files, links, attrs = 0, 0, 0, 0, 0
         seen, xattr_inodes, names = set(), set(), set()
         forbidden = {'etc/enigma2/magicbox-iptv/account.json',
-                     'etc/enigma2/magicbox-favorites/favorites.json'}
+                     'etc/enigma2/magicbox-nostalji/account.json',
+                     'etc/enigma2/magicbox-favorites/favorites.json',
+                     'etc/enigma2/magicbox-radio/recent.json',
+                     'etc/enigma2/magicbox-games/paths.json',
+                     'etc/enigma2/magicbox-media/resume.json'}
 
         def visit(number, name, entry_type, depth):
             nonlocal count, total, files, links, attrs
@@ -143,7 +147,8 @@ def inspect_volume(source, size, leb, patterns):
                     'Filesystem tree exceeds the audit limits')
             require(name not in names, 'Duplicate filesystem path')
             names.add(name)
-            require(name not in forbidden and '/Plugins/Extensions/MagicBox/' not in '/'+name+'/',
+            require(name not in forbidden and '/Plugins/Extensions/MagicBox/' not in '/'+name+'/'
+                    and not name.startswith(('media/hdd/games/roms/', 'media/usb/games/roms/')),
                     'A private receiver file or legacy launcher is present in the image')
             check(name.encode('utf-8'))
             require(number in inodes and 'ino' in inodes[number], 'Missing referenced inode')

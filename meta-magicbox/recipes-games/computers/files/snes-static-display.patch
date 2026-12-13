@@ -1,0 +1,47 @@
+--- a/magicbox_async_display.h
++++ b/magicbox_async_display.h
+@@ -15,11 +15,6 @@
+ #define MB_ASYNC_PACED_QUEUE
+ #endif
+ class MBAsyncDisplay {
+-#ifdef MB_ASYNC_RGB565_TRANSFER
+- public:
+- enum class Reserve { Standard, Deep, Refill };
+- private:
+-#endif
+  struct Slot{int state=0;unsigned w=0,h=0,format=0;uint32_t sequence=0;bool indexed=false;std::vector<uint8_t> pixels;uint32_t palette[256]{};
+ #ifdef MB_ASYNC_RGB565_TRANSFER
+   bool owned=false;
+@@ -37,9 +32,8 @@
+  const std::chrono::nanoseconds period;
+  const unsigned capacity,prefill;
+ #ifdef MB_ASYNC_RGB565_TRANSFER
+- static constexpr unsigned DeepPrefill=8, DeepPacedCapacity=10;
+- static constexpr unsigned RefillPrefill=12, RefillPacedCapacity=14;
+- Slot slots[RefillPacedCapacity];
++ static constexpr unsigned DeepPrefill=12, DeepPacedCapacity=14;
++ Slot slots[DeepPacedCapacity];
+ #else
+  Slot slots[DefaultPacedCapacity];
+ #endif
+@@ -115,7 +109,7 @@
+ #ifdef MB_ASYNC_PACED_QUEUE
+  explicit MBAsyncDisplay(double fps=0
+ #ifdef MB_ASYNC_RGB565_TRANSFER
+-  ,Reserve reserve=Reserve::Standard
++  ,bool deepQueue=false
+ #endif
+   )
+ #ifdef MB_ASYNC_SCANLINE_PACING
+@@ -124,9 +118,8 @@
+   :period(fps>0?static_cast<int64_t>(1000000000.0/fps):0),
+ #endif
+ #ifdef MB_ASYNC_RGB565_TRANSFER
+-   capacity(period.count()?(reserve==Reserve::Refill?RefillPacedCapacity:
+-                           reserve==Reserve::Deep?DeepPacedCapacity:DefaultPacedCapacity):3),
+-   prefill(reserve==Reserve::Refill?RefillPrefill:reserve==Reserve::Deep?DeepPrefill:DefaultPrefill),
++   capacity(period.count()?(deepQueue?DeepPacedCapacity:DefaultPacedCapacity):3),
++   prefill(deepQueue?DeepPrefill:DefaultPrefill),
+ #else
+    capacity(period.count()?DefaultPacedCapacity:3),prefill(DefaultPrefill),
+ #endif

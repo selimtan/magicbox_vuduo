@@ -3,9 +3,6 @@
 #undef _POSIX_C_SOURCE
 #define _POSIX_C_SOURCE 200112L
 
-extern "C" PyObject* PyInit__enigma(void);
-extern "C" PyObject* PyInit_eBaseImpl(void);
-extern "C" PyObject* PyInit_eConsoleImpl(void);
 extern void bsodFatal(const char *component);
 extern void quitMainloop(int exitCode);
 
@@ -120,15 +117,35 @@ void ePyObject::decref(const char *file, int line)
 
 ePython::ePython()
 {
-//	Py_VerboseFlag = 1;
+	eFatal("[MagicBox] Python startup is disabled in the native C++ product");
+}
 
-//	Py_OptimizeFlag = 1;
+// Legacy Python list rendering is absent from the native UI. Retain the
+// exported ABI entry point without generating an interpreter/SWIG module.
+#include <lib/gdi/gpixmap.h>
+RESULT SwigFromPython(ePtr<gPixmap>& result, PyObject*)
+{
+	result=0;
+	return -1;
+}
 
-	PyImport_AppendInittab("_enigma", PyInit__enigma);
-	PyImport_AppendInittab("eBaseImpl", PyInit_eBaseImpl);
-	PyImport_AppendInittab("eConsoleImpl", PyInit_eConsoleImpl);
-
-	Py_Initialize();
+// Unused legacy conversion entry points referenced by core service objects.
+// Native C++ signal consumers never allocate Python callback lists or invoke
+// these factories. Keep the link ABI without creating any Python objects.
+class iCECMessage;
+class eServiceReference;
+class iRecordableService;
+PyObject *New_iCECMessagePtr(const ePtr<iCECMessage>&)
+{
+	return nullptr;
+}
+PyObject *New_eServiceReference(const eServiceReference&)
+{
+	return nullptr;
+}
+PyObject *New_iRecordableServicePtr(const ePtr<iRecordableService>&)
+{
+	return nullptr;
 }
 
 ePython::~ePython()

@@ -1,0 +1,58 @@
+--- a/source/cpuops.c
++++ b/source/cpuops.c
+@@ -4367,6 +4367,24 @@
+    } while (++steps < 8 && CPU.PC == start && mbDraculaCanContinue());
+ }
+ 
++uint64_t mbMainWaitInstructions;
++
++static INLINE bool mbMainWait(void)
++{
++   if (CPU.Flags || *CPU.PC != 0xcb || CPU.Cycles >= CPU.NextEvent || !CPU.MemSpeed)
++      return false;
++
++   /* Keep the next event and its original instruction-cycle overshoot.
++    * SPC execution resumes before the next main opcode at the same cycles. */
++   const unsigned repeats = (CPU.NextEvent - CPU.Cycles - 1) / CPU.MemSpeed;
++   if (repeats < 2)
++      return false;
++   CPU.PCAtOpcodeStart = CPU.PC;
++   CPU.Cycles += repeats * CPU.MemSpeed;
++   mbMainWaitInstructions += repeats;
++   return true;
++}
++
+ #undef MB_DRACULA_OP
+ 
+ #include "cpuexec.c"
+--- a/source/cpuexec.c
++++ b/source/cpuexec.c
+@@ -385,7 +385,11 @@
+                break;
+          }
+ 
+-         if (dracula && ICPU.S9xOpcodes == S9xOpcodesM0X0 && CPU.PC == idle)
++         if (CPU.WaitingForInterrupt && !Settings.Shutdown && mbMainWait())
++         {
++            /* PC and the WAI state remain at the waiting instruction. */
++         }
++         else if (dracula && ICPU.S9xOpcodes == S9xOpcodesM0X0 && CPU.PC == idle)
+             mbDraculaIdle();
+          else if (dracula && ICPU.S9xOpcodes == S9xOpcodesM0X0 && CPU.PC == countdown)
+             mbDraculaCountdown(countdown);
+--- a/libretro.c
++++ b/libretro.c
+@@ -472,11 +472,13 @@
+ #include <stdio.h>
+ extern unsigned mbDraculaDispatches;
+ extern unsigned mbArcadePollDispatches;
++extern uint64_t mbMainWaitInstructions;
+ 
+ void retro_deinit(void)
+ {
+    fprintf(stderr, "SNES_DRACULA_DISPATCHES %u\n", mbDraculaDispatches);
+    fprintf(stderr, "SNES_ARCADE_POLL_DISPATCHES %u\n", mbArcadePollDispatches);
++   fprintf(stderr, "SNES_MAIN_WAI_INSTRUCTIONS %llu\n", (unsigned long long)mbMainWaitInstructions);
+    mbFinishRaster();
+    mbReportFixedPalette();
+    if (Settings.SPC7110)

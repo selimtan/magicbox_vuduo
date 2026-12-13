@@ -273,12 +273,14 @@ int fontRenderClass::getFont(ePtr<Font> &font, const std::string &face, int size
 {
 	FTC_FaceID id;
 	int renderflags;
-	if (getFaceProperties(face, id, renderflags) < 0)
+	const bool wide = gFont::wideFamily(face);
+	const auto family = wide ? face.substr(0, face.size() - gFont::wideSuffix.size()) : face;
+	if (getFaceProperties(family, id, renderflags) < 0)
 	{
 		font = 0;
 		return -1;
 	}
-	font = new Font(this, id, size * ((fontListEntry*)id)->scale / 100, tabwidth, renderflags);
+	font = new Font(this, id, size * ((fontListEntry*)id)->scale / 100, tabwidth, renderflags, wide ? 133 : 100);
 	return 0;
 }
 
@@ -305,20 +307,20 @@ void addFont(const char *filename, const char *alias, int scale_factor, int is_r
 
 DEFINE_REF(Font);
 
-Font::Font(fontRenderClass *render, FTC_FaceID faceid, int isize, int tw, int renderflags): tabwidth(tw)
+Font::Font(fontRenderClass *render, FTC_FaceID faceid, int isize, int tw, int renderflags, int widthPercent): tabwidth(tw)
 {
 	renderer=render;
 	font.face_id = faceid;
-	font.width = isize;
+	font.width = (isize * widthPercent + 50) / 100;
 	font.height = isize;
 	font.flags = renderflags;
 	scaler.face_id = faceid;
-	scaler.width = isize;
+	scaler.width = font.width;
 	scaler.height = isize;
 	scaler.pixel = 1;
 	height=isize;
 	if (tabwidth==-1)
-		tabwidth=8*isize;
+		tabwidth=8*font.width;
 //	font.image_type |= ftc_image_flag_autohinted;
 }
 
@@ -577,11 +579,13 @@ eTextPara::~eTextPara()
 void eTextPara::setFont(const gFont *font)
 {
 	ePtr<Font> fnt, replacement, fallback;
-	fontRenderClass::getInstance()->getFont(fnt, font->family.c_str(), font->pointSize);
+	const auto suffix = gFont::wideFamily(font->family) ? std::string(gFont::wideSuffix) : std::string();
+	auto *renderer = fontRenderClass::getInstance();
+	renderer->getFont(fnt, font->family, font->pointSize);
 	if (!fnt)
 		eWarning("[eTextPara] Font '%s' is missing!", font->family.c_str());
-	fontRenderClass::getInstance()->getFont(replacement, replacement_facename.c_str(), font->pointSize);
-	fontRenderClass::getInstance()->getFont(fallback, fallback_facename.c_str(), font->pointSize);
+	renderer->getFont(replacement, replacement_facename + suffix, font->pointSize);
+	renderer->getFont(fallback, fallback_facename + suffix, font->pointSize);
 	setFont(fnt, replacement, fallback);
 }
 

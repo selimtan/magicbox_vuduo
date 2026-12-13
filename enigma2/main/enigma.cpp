@@ -32,7 +32,9 @@
 #include <lib/gui/evideo.h>
 #include <lib/python/connections.h>
 #include <lib/python/python.h>
-#include <lib/python/pythonconfig.h>
+#include <lib/magicbox/nativeconfig.h>
+#include <lib/magicbox/application.h>
+#include <exception>
 #include <lib/service/servicepeer.h>
 
 #include "bsod.h"
@@ -60,6 +62,9 @@ int getPrevAsciiCode()
 
 void keyEvent(const eRCKey &key)
 {
+	if (auto application = eMagicBoxApplication::getInstance())
+		if (application->key(key.code, key.flags))
+			return;
 	static eRCKey last(0, 0, 0);
 	static int num_repeat;
 
@@ -105,7 +110,7 @@ void setDebugTime(bool enable);
 class eMain: public eApplication, public sigc::trackable
 {
 	eInit init;
-	ePythonConfigQuery config;
+	eMagicBoxConfig config;
 
 	ePtr<eDVBDB> m_dvbdb;
 	ePtr<eDVBResourceManager> m_mgr;
@@ -114,6 +119,7 @@ class eMain: public eApplication, public sigc::trackable
 	ePtr<eEPGTransponderDataReader> m_epgtransponderdatareader;
 
 public:
+	MagicBox::Settings& nativeSettings() { return config.settings; }
 	eMain()
 	{
 		e2avahi_init(this);
@@ -201,9 +207,6 @@ int main(int argc, char **argv)
 	atexit(object_dump);
 #endif
 
-	// set pythonpath if unset
-	setenv("PYTHONPATH", eEnv::resolve("${libdir}/enigma2/python").c_str(), 0);
-	printf("PYTHONPATH: %s\n", getenv("PYTHONPATH"));
 	printf("DVB_API_VERSION %d DVB_API_VERSION_MINOR %d\n", DVB_API_VERSION, DVB_API_VERSION_MINOR);
 
 	// get enigma2 debug level settings
@@ -214,11 +217,11 @@ int main(int argc, char **argv)
 	if (getenv("ENIGMA_DEBUG_TIME"))
 		setDebugTime(atoi(getenv("ENIGMA_DEBUG_TIME")) != 0);
 
-	ePython python;
 	eMain main;
 
 	ePtr<gMainDC> my_dc;
 	gMainDC::getInstance(my_dc);
+	my_dc->setResolution(1280, 720, 32);
 
 	//int double_buffer = my_dc->haveDoubleBuffering();
 
@@ -303,12 +306,22 @@ int main(int argc, char **argv)
 	/* start at full size */
 	eVideoWidget::setFullsize(true);
 
-	python.execFile(eEnv::resolve("${libdir}/enigma2/python/StartEnigma.py").c_str());
+	try
+	{
+		eMagicBoxApplication application(&dsk, main.nativeSettings());
+		application.start();
+		main.runLoop();
+	}
+	catch (const std::exception& error)
+	{
+		eDebug("[MagicBox native] startup failed: %s", error.what());
+		exit_code = 5;
+	}
 
 	/* restore both decoders to full size */
 	eVideoWidget::setFullsize(true);
 
-	if (exit_code == 5) /* python crash */
+	if (exit_code == 5) /* native startup/runtime failure */
 	{
 		eDebug("[MAIN] (exit code 5)");
 		bsodFatal(0);
@@ -335,6 +348,11 @@ eWidgetDesktop *getDesktop(int which)
 eApplication *getApplication()
 {
 	return eApp;
+}
+
+bool magicBoxPythonInitialized()
+{
+	return Py_IsInitialized() != 0;
 }
 
 void runMainloop()
